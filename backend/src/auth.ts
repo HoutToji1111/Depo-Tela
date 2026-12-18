@@ -1,18 +1,20 @@
-const crypto = require('crypto');
-const express = require('express');
-const bcrypt = require('bcryptjs');
-const pool = require('./db');
+import crypto from 'crypto';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import bcrypt from 'bcryptjs';
+import pool from './db';
+import type { Role, SessionUser, UserRow } from './types';
+import { asDbError } from './types';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const ROLES = ['admin', 'operation'];
+const ROLES: Role[] = ['admin', 'operation'];
 
-let dummyHash = null;
+let dummyHash: string | null = null;
 
 function baseUrl() {
   return (process.env.APP_URL || `http://localhost:${process.env.PORT || 3005}`).replace(/\/$/, '');
 }
 
-function publicUser(row) {
+export function publicUser(row: UserRow): SessionUser {
   return {
     id: row.id,
     fullName: row.full_name,
@@ -23,16 +25,16 @@ function publicUser(row) {
   };
 }
 
-function accountJson(row) {
+function accountJson(row: UserRow) {
   return { ...publicUser(row), createdAt: row.created_at };
 }
 
-function parseAccountBody(body, { requirePassword } = {}) {
+function parseAccountBody(body: Record<string, unknown> | undefined, { requirePassword } = { requirePassword: false }) {
   const fullName = String(body?.fullName || '').trim();
   const email = String(body?.email || '').trim().toLowerCase();
   const password = String(body?.password || '');
-  const role = body?.role || 'operation';
-  const errors = [];
+  const role = (body?.role || 'operation') as Role;
+  const errors: string[] = [];
   if (!fullName) errors.push('Full name is required');
   if (fullName.length > 100) errors.push('Full name must be at most 100 characters');
   if (!EMAIL_RE.test(email)) errors.push('Email is not a valid email');
@@ -44,24 +46,27 @@ function parseAccountBody(body, { requirePassword } = {}) {
   return { value: { fullName, email, password, role }, errors };
 }
 
-function startSession(req, row) {
-  return new Promise((resolve, reject) => {
+function startSession(req: Request, row: UserRow) {
+  return new Promise<{ user: SessionUser; sessionId: string }>((resolve, reject) => {
     req.session.regenerate((err) => {
       if (err) return reject(err);
       req.session.user = publicUser(row);
-      req.session.save((saveErr) => (saveErr ? reject(saveErr) : resolve(req.session.user)));
+      req.session.save((saveErr) => {
+        if (saveErr) return reject(saveErr);
+        resolve({ user: req.session.user!, sessionId: req.sessionID });
+      });
     });
   });
 }
 
-function sameState(a, b) {
+function sameState(a: unknown, b: unknown) {
   const left = Buffer.from(String(a || ''));
   const right = Buffer.from(String(b || ''));
   if (left.length === 0 || left.length !== right.length) return false;
   return crypto.timingSafeEqual(left, right);
 }
 
-async function ensureReady() {
+export async function ensureReady() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS users (
       id            SERIAL PRIMARY KEY,
@@ -110,7 +115,7 @@ async function ensureReady() {
 
   dummyHash = await bcrypt.hash('dummy-password', 10);
 
-  const { rows } = await pool.query('SELECT COUNT(*)::int AS n FROM users');
+  const { rows } = await pool.query<{ n: number }>('SELECT COUNT(*)::int AS n FROM users');
   if (rows[0].n > 0) return;
 
   const email = String(process.env.ADMIN_EMAIL || 'admin@school.edu').trim().toLowerCase();
@@ -126,11 +131,10 @@ async function ensureReady() {
   console.log(`Created admin account: ${email}`);
 }
 
-/** Signed-in users only. Also picks up a role change or a deleted account. */
-async function requireAuth(req, res, next) {
+export async function requireAuth(req: Request, res: Response, next: NextFunction) {
   if (!req.session.user) return res.status(401).json({ errors: ['Please sign in'] });
   try {
-    const { rows } = await pool.query('SELECT id, role FROM users WHERE id = $1', [req.session.user.id]);
+    const { rows } = await pool.query<{ id: number; role: Role }>('SELECT id, role FROM users WHERE id = $1', [req.session.user.id]);
     if (!rows.length) {
       return req.session.destroy(() => {
         res.clearCookie('sid', { path: '/' });
@@ -145,11 +149,10 @@ async function requireAuth(req, res, next) {
   }
 }
 
-/** HTML pages: send the visitor back to sign in instead of JSON. */
-async function requirePage(req, res, next) {
+export async function requirePage(req: Request, res: Response, next: NextFunction) {
   if (!req.session.user) return res.redirect('/');
   try {
-    const { rows } = await pool.query('SELECT id, role FROM users WHERE id = $1', [req.session.user.id]);
+    const { rows } = await pool.query<{ id: number; role: Role }>('SELECT id, role FROM users WHERE id = $1', [req.session.user.id]);
     if (!rows.length) {
       return req.session.destroy(() => {
         res.clearCookie('sid', { path: '/' });
@@ -164,12 +167,19 @@ async function requirePage(req, res, next) {
   }
 }
 
-function requireAdminPage(req, res, next) {
+export function requireAdminPage(req: Request, res: Response, next: NextFunction) {
   if (req.session.user?.role !== 'admin') return res.redirect('/');
   next();
 }
 
-async function findOrCreateGoogleUser(profile) {
+export function requireAdmin(req: Request, res: Response, next: NextFunction) {
+  if (req.session.user?.role !== 'admin') {
+    return res.status(403).json({ errors: ['Only an admin can do that'] });
+  }
+  next();
+}
+
+async function findOrCreateGoogleUser(profile: { email?: string; email_verified?: boolean; sub?: string; name?: string }) {
   const email = String(profile.email || '').trim().toLowerCase();
   if (!email || profile.email_verified !== true) {
     throw new Error('Google did not share a verified email');
@@ -178,7 +188,7 @@ async function findOrCreateGoogleUser(profile) {
   if (!googleId) throw new Error('Google sign-in failed. Please try again.');
   const name = String(profile.name || email).trim().slice(0, 100) || email;
 
-  const found = await pool.query(
+  const found = await pool.query<UserRow>(
     'SELECT * FROM users WHERE google_id = $1 OR email = $2',
     [googleId, email]
   );
@@ -194,38 +204,39 @@ async function findOrCreateGoogleUser(profile) {
     return user;
   }
 
-  const count = await pool.query('SELECT COUNT(*)::int AS n FROM users');
-  const role = count.rows[0].n === 0 ? 'admin' : 'operation';
+  const count = await pool.query<{ n: number }>('SELECT COUNT(*)::int AS n FROM users');
+  const role: Role = count.rows[0].n === 0 ? 'admin' : 'operation';
   try {
-    const ins = await pool.query(
+    const ins = await pool.query<UserRow>(
       `INSERT INTO users (full_name, email, google_id, role) VALUES ($1, $2, $3, $4) RETURNING *`,
       [name, email, googleId, role]
     );
     return ins.rows[0];
   } catch (err) {
-    if (err.code !== '23505') throw err;
-    const again = await pool.query('SELECT * FROM users WHERE google_id = $1 OR email = $2', [googleId, email]);
+    const error = asDbError(err);
+    if (error.code !== '23505') throw err;
+    const again = await pool.query<UserRow>('SELECT * FROM users WHERE google_id = $1 OR email = $2', [googleId, email]);
     if (!again.rows.length) throw err;
     return again.rows[0];
   }
 }
 
-const authRouter = express.Router();
-authRouter.use((req, res, next) => {
+export const authRouter = express.Router();
+authRouter.use((_req, res, next) => {
   res.set('Cache-Control', 'no-store');
   next();
 });
 
-authRouter.get('/config', (req, res) => {
+authRouter.get('/config', (_req, res) => {
   res.json({
     google: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
   });
 });
 
 authRouter.get('/me', async (req, res) => {
-  if (!req.session.user) return res.json({ user: null });
+  if (!req.session.user) return res.json({ user: null, sessionId: null });
   try {
-    const { rows } = await pool.query('SELECT * FROM users WHERE id = $1', [req.session.user.id]);
+    const { rows } = await pool.query<UserRow>('SELECT * FROM users WHERE id = $1', [req.session.user.id]);
     if (!rows.length) {
       return req.session.destroy(() => {
         res.clearCookie('sid', { path: '/' });
@@ -233,7 +244,7 @@ authRouter.get('/me', async (req, res) => {
       });
     }
     req.session.user = publicUser(rows[0]);
-    res.json({ user: req.session.user });
+    res.json({ user: req.session.user, sessionId: req.sessionID });
   } catch (err) {
     console.error(err);
     res.status(500).json({ errors: ['Server error'] });
@@ -244,7 +255,7 @@ authRouter.post('/register', async (req, res) => {
   const fullName = String(req.body?.fullName || '').trim();
   const email = String(req.body?.email || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
-  const errors = [];
+  const errors: string[] = [];
   if (!fullName) errors.push('Full name is required');
   if (fullName.length > 100) errors.push('Full name must be at most 100 characters');
   if (!EMAIL_RE.test(email)) errors.push('Email is not a valid email');
@@ -253,17 +264,16 @@ authRouter.post('/register', async (req, res) => {
   if (errors.length) return res.status(400).json({ errors });
 
   try {
-    const count = await pool.query('SELECT COUNT(*)::int AS n FROM users');
-    const role = count.rows[0].n === 0 ? 'admin' : 'operation';
+    const count = await pool.query<{ n: number }>('SELECT COUNT(*)::int AS n FROM users');
+    const role: Role = count.rows[0].n === 0 ? 'admin' : 'operation';
     const hash = await bcrypt.hash(password, 10);
-    const ins = await pool.query(
+    const ins = await pool.query<UserRow>(
       `INSERT INTO users (full_name, email, password_hash, role) VALUES ($1, $2, $3, $4) RETURNING *`,
       [fullName, email, hash, role]
     );
-    const user = await startSession(req, ins.rows[0]);
-    res.status(201).json({ user });
+    res.status(201).json(await startSession(req, ins.rows[0]));
   } catch (err) {
-    if (err.code === '23505') return res.status(409).json({ errors: ['An account with this email already exists.'] });
+    if (asDbError(err).code === '23505') return res.status(409).json({ errors: ['An account with this email already exists.'] });
     console.error(err);
     res.status(500).json({ errors: ['Server error'] });
   }
@@ -273,10 +283,10 @@ authRouter.post('/login', async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
   try {
-    const { rows } = await pool.query('SELECT * FROM users WHERE email = $1', [email]);
+    const { rows } = await pool.query<UserRow>('SELECT * FROM users WHERE email = $1', [email]);
     const user = rows[0];
     if (!user) {
-      await bcrypt.compare(password, dummyHash);
+      await bcrypt.compare(password, dummyHash || '');
       return res.status(401).json({ errors: ['Email or password is incorrect'] });
     }
     if (!user.password_hash) {
@@ -284,8 +294,7 @@ authRouter.post('/login', async (req, res) => {
     }
     const ok = await bcrypt.compare(password, user.password_hash);
     if (!ok) return res.status(401).json({ errors: ['Email or password is incorrect'] });
-    const sessionUser = await startSession(req, user);
-    res.json({ user: sessionUser });
+    res.json(await startSession(req, user));
   } catch (err) {
     console.error(err);
     res.status(500).json({ errors: ['Server error'] });
@@ -299,7 +308,7 @@ authRouter.post('/logout', (req, res) => {
   });
 });
 
-const googleRouter = express.Router();
+export const googleRouter = express.Router();
 
 googleRouter.get('/google', (req, res) => {
   if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
@@ -327,7 +336,7 @@ googleRouter.get('/google', (req, res) => {
 });
 
 googleRouter.get('/google/callback', async (req, res) => {
-  const fail = (message) => res.redirect('/?authError=' + encodeURIComponent(message));
+  const fail = (message: string) => res.redirect('/?authError=' + encodeURIComponent(message));
   try {
     if (req.query.error) {
       return fail(req.query.error === 'access_denied' ? 'Google sign-in was cancelled' : 'Google sign-in was rejected');
@@ -339,8 +348,8 @@ googleRouter.get('/google/callback', async (req, res) => {
 
     const body = new URLSearchParams({
       code: String(req.query.code),
-      client_id: process.env.GOOGLE_CLIENT_ID,
-      client_secret: process.env.GOOGLE_CLIENT_SECRET,
+      client_id: process.env.GOOGLE_CLIENT_ID || '',
+      client_secret: process.env.GOOGLE_CLIENT_SECRET || '',
       redirect_uri: `${baseUrl()}/auth/google/callback`,
       grant_type: 'authorization_code',
     });
@@ -349,25 +358,25 @@ googleRouter.get('/google/callback', async (req, res) => {
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body,
     });
-    const token = await tokenRes.json().catch(() => ({}));
+    const token = await tokenRes.json() as { access_token?: string; error_description?: string };
     if (!tokenRes.ok) throw new Error(token.error_description || 'Google sign-in was rejected');
 
     const profileRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
       headers: { Authorization: `Bearer ${token.access_token}` },
     });
-    const profile = await profileRes.json().catch(() => ({}));
+    const profile = await profileRes.json() as { email?: string; email_verified?: boolean; sub?: string; name?: string };
     if (!profileRes.ok) throw new Error('Could not read the Google account');
 
     const row = await findOrCreateGoogleUser(profile);
     await startSession(req, row);
     res.redirect('/');
   } catch (err) {
-    console.error('Google sign-in failed:', err.message);
+    console.error('Google sign-in failed:', err instanceof Error ? err.message : err);
     fail('Google sign-in failed. Please try again.');
   }
 });
 
-const usersRouter = express.Router();
+export const usersRouter = express.Router();
 usersRouter.use((req, res, next) => {
   if (req.session.user?.role !== 'admin') {
     return res.status(403).json({ errors: ['Only an admin can manage accounts'] });
@@ -375,9 +384,9 @@ usersRouter.use((req, res, next) => {
   next();
 });
 
-usersRouter.get('/', async (req, res) => {
+usersRouter.get('/', async (_req, res) => {
   try {
-    const { rows } = await pool.query(
+    const { rows } = await pool.query<UserRow>(
       `SELECT * FROM users ORDER BY CASE role WHEN 'admin' THEN 0 ELSE 1 END, full_name`
     );
     res.json(rows.map(accountJson));
@@ -392,19 +401,19 @@ usersRouter.post('/', async (req, res) => {
   if (errors.length) return res.status(400).json({ errors });
   try {
     const hash = await bcrypt.hash(value.password, 10);
-    const ins = await pool.query(
+    const ins = await pool.query<UserRow>(
       `INSERT INTO users (full_name, email, password_hash, role) VALUES ($1, $2, $3, $4) RETURNING *`,
       [value.fullName, value.email, hash, value.role]
     );
     res.status(201).json(accountJson(ins.rows[0]));
   } catch (err) {
-    if (err.code === '23505') return res.status(409).json({ errors: ['An account with this email already exists.'] });
+    if (asDbError(err).code === '23505') return res.status(409).json({ errors: ['An account with this email already exists.'] });
     console.error(err);
     res.status(500).json({ errors: ['Server error'] });
   }
 });
 
-function accountId(req, res) {
+function accountId(req: Request, res: Response) {
   const id = Number(req.params.id);
   if (!Number.isInteger(id)) {
     res.status(400).json({ errors: ['Invalid account'] });
@@ -424,7 +433,7 @@ usersRouter.put('/:id/password', async (req, res) => {
     const cur = await pool.query('SELECT id FROM users WHERE id = $1', [id]);
     if (!cur.rows.length) return res.status(404).json({ errors: ['Account not found'] });
     const hash = await bcrypt.hash(password, 10);
-    const updated = await pool.query(
+    const updated = await pool.query<UserRow>(
       'UPDATE users SET password_hash = $1 WHERE id = $2 RETURNING *',
       [hash, id]
     );
@@ -438,27 +447,27 @@ usersRouter.put('/:id/password', async (req, res) => {
 usersRouter.put('/:id/role', async (req, res) => {
   const id = accountId(req, res);
   if (id == null) return;
-  const role = req.body?.role;
+  const role = req.body?.role as Role;
   if (!ROLES.includes(role)) return res.status(400).json({ errors: ['Role must be admin or operation'] });
 
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const cur = await client.query('SELECT * FROM users WHERE id = $1 FOR UPDATE', [id]);
+    const cur = await client.query<UserRow>('SELECT * FROM users WHERE id = $1 FOR UPDATE', [id]);
     if (!cur.rows.length) {
       await client.query('ROLLBACK');
       return res.status(404).json({ errors: ['Account not found'] });
     }
     if (cur.rows[0].role === 'admin' && role === 'operation') {
-      const admins = await client.query(`SELECT COUNT(*)::int AS n FROM users WHERE role = 'admin'`);
+      const admins = await client.query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM users WHERE role = 'admin'`);
       if (admins.rows[0].n <= 1) {
         await client.query('ROLLBACK');
         return res.status(400).json({ errors: ['There must be at least one admin'] });
       }
     }
-    const updated = await client.query('UPDATE users SET role = $1 WHERE id = $2 RETURNING *', [role, id]);
+    const updated = await client.query<UserRow>('UPDATE users SET role = $1 WHERE id = $2 RETURNING *', [role, id]);
     await client.query('COMMIT');
-    if (req.session.user.id === id) req.session.user.role = role;
+    if (req.session.user!.id === id) req.session.user!.role = role;
     res.json(accountJson(updated.rows[0]));
   } catch (err) {
     await client.query('ROLLBACK');
@@ -478,19 +487,19 @@ usersRouter.put('/:id', async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const cur = await client.query('SELECT * FROM users WHERE id = $1 FOR UPDATE', [id]);
+    const cur = await client.query<UserRow>('SELECT * FROM users WHERE id = $1 FOR UPDATE', [id]);
     if (!cur.rows.length) {
       await client.query('ROLLBACK');
       return res.status(404).json({ errors: ['Account not found'] });
     }
     if (cur.rows[0].role === 'admin' && value.role === 'operation') {
-      const admins = await client.query(`SELECT COUNT(*)::int AS n FROM users WHERE role = 'admin'`);
+      const admins = await client.query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM users WHERE role = 'admin'`);
       if (admins.rows[0].n <= 1) {
         await client.query('ROLLBACK');
         return res.status(400).json({ errors: ['There must be at least one admin'] });
       }
     }
-    const params = [value.fullName, value.email, value.role, id];
+    const params: Array<string | number> = [value.fullName, value.email, value.role, id];
     let sql = `UPDATE users SET full_name = $1, email = $2, role = $3`;
     if (value.password) {
       params.splice(3, 0, await bcrypt.hash(value.password, 10));
@@ -498,13 +507,13 @@ usersRouter.put('/:id', async (req, res) => {
     } else {
       sql += ` WHERE id = $4`;
     }
-    const updated = await client.query(sql + ' RETURNING *', params);
+    const updated = await client.query<UserRow>(sql + ' RETURNING *', params);
     await client.query('COMMIT');
-    if (req.session.user.id === id) req.session.user = publicUser(updated.rows[0]);
+    if (req.session.user!.id === id) req.session.user = publicUser(updated.rows[0]);
     res.json(accountJson(updated.rows[0]));
   } catch (err) {
     await client.query('ROLLBACK');
-    if (err.code === '23505') return res.status(409).json({ errors: ['An account with this email already exists.'] });
+    if (asDbError(err).code === '23505') return res.status(409).json({ errors: ['An account with this email already exists.'] });
     console.error(err);
     res.status(500).json({ errors: ['Server error'] });
   } finally {
@@ -515,20 +524,20 @@ usersRouter.put('/:id', async (req, res) => {
 usersRouter.delete('/:id', async (req, res) => {
   const id = accountId(req, res);
   if (id == null) return;
-  if (req.session.user.id === id) {
+  if (req.session.user!.id === id) {
     return res.status(400).json({ errors: ['You cannot delete your own account'] });
   }
 
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const cur = await client.query('SELECT * FROM users WHERE id = $1 FOR UPDATE', [id]);
+    const cur = await client.query<UserRow>('SELECT * FROM users WHERE id = $1 FOR UPDATE', [id]);
     if (!cur.rows.length) {
       await client.query('ROLLBACK');
       return res.status(404).json({ errors: ['Account not found'] });
     }
     if (cur.rows[0].role === 'admin') {
-      const admins = await client.query(`SELECT COUNT(*)::int AS n FROM users WHERE role = 'admin'`);
+      const admins = await client.query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM users WHERE role = 'admin'`);
       if (admins.rows[0].n <= 1) {
         await client.query('ROLLBACK');
         return res.status(400).json({ errors: ['There must be at least one admin'] });
@@ -545,13 +554,3 @@ usersRouter.delete('/:id', async (req, res) => {
     client.release();
   }
 });
-
-module.exports = {
-  authRouter,
-  googleRouter,
-  usersRouter,
-  requireAuth,
-  requirePage,
-  requireAdminPage,
-  ensureReady,
-};

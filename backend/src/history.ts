@@ -1,4 +1,7 @@
-const pool = require('./db');
+import type { Request, Response } from 'express';
+import type { Pool, PoolClient } from 'pg';
+import pool from './db';
+import type { SessionUser } from './types';
 
 const ENTITIES = [
   { value: 'student', label: 'Students' },
@@ -7,14 +10,14 @@ const ENTITIES = [
   { value: 'attendance', label: 'Attendance' },
 ];
 
-const ENTITY_LABEL = {
+export const ENTITY_LABEL: Record<string, string> = {
   student: 'Student',
   teacher: 'Teacher',
   class: 'Class',
   attendance: 'Attendance',
 };
 
-const FIELD_LABEL = {
+const FIELD_LABEL: Record<string, string> = {
   full_name: 'Name',
   email: 'Email',
   phone: 'Phone',
@@ -29,7 +32,7 @@ const FIELD_LABEL = {
   status: 'Status',
 };
 
-function esc(value) {
+export function esc(value: unknown) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -37,7 +40,7 @@ function esc(value) {
     .replace(/"/g, '&quot;');
 }
 
-function display(value) {
+function display(value: unknown) {
   if (value == null || value === '') return '—';
   if (typeof value === 'object') return JSON.stringify(value);
   return String(value);
@@ -45,50 +48,60 @@ function display(value) {
 
 const SKIP_FIELDS = new Set(['id', 'teacher_name', 'class_name', 'student_name']);
 
-function fieldEntries(obj, { skipEmpty = false } = {}) {
+function fieldEntries(obj: unknown, { skipEmpty = false } = {}) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return [];
-  return Object.entries(obj).filter(([key, value]) => {
+  return Object.entries(obj as Record<string, unknown>).filter(([key, value]) => {
     if (SKIP_FIELDS.has(key)) return false;
     if (skipEmpty && (value == null || value === '')) return false;
     return true;
   });
 }
 
-function formatDetails(action, details) {
-  if (action === 'UPDATE' && details && typeof details === 'object' && details.before && details.after) {
-    const lines = [];
-    const keys = new Set([...Object.keys(details.before), ...Object.keys(details.after)]);
+export function formatDetails(action: string, details: unknown) {
+  if (
+    action === 'UPDATE' &&
+    details &&
+    typeof details === 'object' &&
+    'before' in details &&
+    'after' in details
+  ) {
+    const typed = details as { before: Record<string, unknown>; after: Record<string, unknown> };
+    const lines: string[] = [];
+    const keys = new Set([...Object.keys(typed.before), ...Object.keys(typed.after)]);
     for (const key of keys) {
       if (SKIP_FIELDS.has(key)) continue;
-      const before = details.before[key];
-      const after = details.after[key];
+      const before = typed.before[key];
+      const after = typed.after[key];
       if (String(before ?? '') === String(after ?? '')) continue;
       lines.push(`${FIELD_LABEL[key] || key}: ${display(before)} → ${display(after)}`);
     }
     return lines.length ? lines : ['Saved with no field changes'];
   }
-  return fieldEntries(details, { skipEmpty: true }).map(([key, value]) => `${FIELD_LABEL[key] || key}: ${display(value)}`);
+  return fieldEntries(details, { skipEmpty: true }).map(
+    ([key, value]) => `${FIELD_LABEL[key] || key}: ${display(value)}`
+  );
 }
 
-function formatPayload(action, payload) {
+export function formatPayload(action: string, payload: unknown) {
   if (!payload || typeof payload !== 'object') return [];
-  if (action === 'CREATE') return formatDetails('CREATE', payload.after || payload);
-  if (action === 'DELETE') return formatDetails('DELETE', payload.before || payload);
+  const data = payload as { after?: unknown; before?: unknown };
+  if (action === 'CREATE') return formatDetails('CREATE', data.after || payload);
+  if (action === 'DELETE') return formatDetails('DELETE', data.before || payload);
   return formatDetails('UPDATE', payload);
 }
 
-function roleLabel(role) {
+export function roleLabel(role: string) {
   return role === 'admin' ? 'Admin' : 'Operation';
 }
 
-function formatWhen(value) {
+export function formatWhen(value: Date | string) {
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return '';
   return new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short' }).format(date);
 }
 
-function navHtml(user, active) {
-  const items = [
+export function navHtml(user: SessionUser, active: string) {
+  const items: [string, string, string][] = [
     ['/?view=students', 'Students', 'students'],
     ['/?view=teachers', 'Teachers', 'teachers'],
     ['/?view=classes', 'Classes', 'classes'],
@@ -108,7 +121,12 @@ function navHtml(user, active) {
   )).join('');
 }
 
-function pageShell({ user, active, title, body }) {
+export function pageShell({ user, active, title, body }: {
+  user: SessionUser;
+  active: string;
+  title: string;
+  body: string;
+}) {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -136,7 +154,15 @@ function pageShell({ user, active, title, body }) {
 </html>`;
 }
 
-async function log(entity, entityId, action, details, db = pool) {
+type Queryable = Pick<Pool, 'query'> | PoolClient;
+
+export async function log(
+  entity: string,
+  entityId: number,
+  action: string,
+  details: unknown,
+  db: Queryable = pool
+) {
   try {
     await db.query(
       'INSERT INTO history (entity, entity_id, action, details) VALUES ($1, $2, $3, $4)',
@@ -144,15 +170,15 @@ async function log(entity, entityId, action, details, db = pool) {
     );
   } catch (err) {
     if (db !== pool) throw err;
-    console.error('History log failed:', err.message);
+    console.error('History log failed:', err instanceof Error ? err.message : err);
   }
 }
 
-async function renderHistoryPage(req, res) {
-  const entity = ENTITIES.some((item) => item.value === req.query.entity) ? req.query.entity : '';
+function historyQuery(req: Request) {
+  const entity = ENTITIES.some((item) => item.value === req.query.entity) ? String(req.query.entity) : '';
   const q = String(req.query.q || '').trim().slice(0, 80);
-  const params = [];
-  const where = [];
+  const params: string[] = [];
+  const where: string[] = [];
   if (entity) {
     params.push(entity);
     where.push(`entity = $${params.length}`);
@@ -164,20 +190,58 @@ async function renderHistoryPage(req, res) {
   const sql = `SELECT id, entity, entity_id, action, details, created_at
     FROM history ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
     ORDER BY id DESC LIMIT 200`;
+  return { entity, q, sql, params };
+}
 
-  let rows;
+type HistoryRow = {
+  id: number;
+  entity: string;
+  entity_id: number | null;
+  action: string;
+  details: unknown;
+  created_at: Date | string;
+};
+
+function historyJsonRow(row: HistoryRow) {
+  return {
+    id: row.id,
+    entity: row.entity,
+    entityLabel: ENTITY_LABEL[row.entity] || row.entity,
+    entityId: row.entity_id,
+    action: row.action,
+    details: formatDetails(row.action, row.details),
+    createdAt: row.created_at,
+    when: formatWhen(row.created_at),
+  };
+}
+
+export async function listHistory(req: Request, res: Response) {
+  const { sql, params } = historyQuery(req);
   try {
-    ({ rows } = await pool.query(sql, params));
+    const { rows } = await pool.query<HistoryRow>(sql, params);
+    res.json(rows.map(historyJsonRow));
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ errors: ['Server error'] });
+  }
+}
+
+export async function renderHistoryPage(req: Request, res: Response) {
+  const { entity, q, sql, params } = historyQuery(req);
+
+  let rows: HistoryRow[];
+  try {
+    ({ rows } = await pool.query<HistoryRow>(sql, params));
   } catch (err) {
     console.error(err);
     return res.status(500).send('Server error');
   }
 
   const filters = [{ value: '', label: 'All' }, ...ENTITIES].map((item) => {
-    const params = new URLSearchParams();
-    if (item.value) params.set('entity', item.value);
-    if (q) params.set('q', q);
-    const query = params.toString();
+    const search = new URLSearchParams();
+    if (item.value) search.set('entity', item.value);
+    if (q) search.set('q', q);
+    const query = search.toString();
     const href = query ? `/history?${query}` : '/history';
     const selected = item.value === entity ? ' class="active"' : '';
     return `<a${selected} href="${esc(href)}">${esc(item.label)}</a>`;
@@ -225,21 +289,9 @@ async function renderHistoryPage(req, res) {
 
   res.set('Cache-Control', 'no-store');
   res.send(pageShell({
-    user: req.session.user,
+    user: req.session.user!,
     active: 'history',
     title: 'History',
     body,
   }));
 }
-
-module.exports = {
-  log,
-  renderHistoryPage,
-  formatPayload,
-  pageShell,
-  navHtml,
-  esc,
-  ENTITY_LABEL,
-  formatWhen,
-  roleLabel,
-};

@@ -1,32 +1,32 @@
-const express = require('express');
-const pool = require('./db');
-const history = require('./history');
-const { queueChange } = require('./approvals');
-const { parseInput, toResponse } = require('./dto/validate');
+import express, { type Request, type Response } from 'express';
+import pool from './db';
+import { log } from './history';
+import { queueChange } from './approvals';
+import { parseInput, toResponse } from './dto/validate';
+import { asDbError, type EntityDto } from './types';
 
-/** Turn common PostgreSQL errors into friendly messages. */
-function handleDbError(err, res) {
-  if (err.status === 409) return res.status(409).json({ errors: [err.message] });
-  if (err.code === '23505') return res.status(409).json({ errors: ['This value already exists (duplicate).'] });
-  if (err.code === '23503') return res.status(409).json({ errors: ['Related record not found, or this record is still in use.'] });
-  if (err.code === '23514') return res.status(400).json({ errors: ['Value not allowed.'] });
+function handleDbError(err: unknown, res: Response) {
+  const error = asDbError(err);
+  if (error.status === 409) return res.status(409).json({ errors: [error.message] });
+  if (error.code === '23505') return res.status(409).json({ errors: ['This value already exists (duplicate).'] });
+  if (error.code === '23503') return res.status(409).json({ errors: ['Related record not found, or this record is still in use.'] });
+  if (error.code === '23514') return res.status(400).json({ errors: ['Value not allowed.'] });
   console.error(err);
   return res.status(500).json({ errors: ['Server error'] });
 }
 
-function isOperation(req) {
+function isOperation(req: Request) {
   return req.session.user?.role === 'operation';
 }
 
-/** Build a full CRUD router for one DTO. */
-function crudRouter(dto) {
+export default function crudRouter(dto: EntityDto) {
   const router = express.Router();
-  const cols = dto.fields.map((f) => f.column);
+  const cols = dto.fields.map((field) => field.column);
 
-  router.get('/', async (req, res) => {
+  router.get('/', async (_req, res) => {
     try {
       const { rows } = await pool.query(`${dto.select} ORDER BY ${dto.order}`);
-      res.json(rows.map((r) => toResponse(dto, r)));
+      res.json(rows.map((row) => toResponse(dto, row)));
     } catch (err) { handleDbError(err, res); }
   });
 
@@ -48,17 +48,17 @@ function crudRouter(dto) {
           entityId: null,
           action: 'CREATE',
           payload: { after: value },
-          userId: req.session.user.id,
+          userId: req.session.user!.id,
         });
         return res.status(202).json({ pending: true, id: pending.id });
       }
       const placeholders = cols.map((_, i) => `$${i + 1}`).join(', ');
       const ins = await pool.query(
         `INSERT INTO ${dto.table} (${cols.join(', ')}) VALUES (${placeholders}) RETURNING id`,
-        cols.map((c) => value[c])
+        cols.map((column) => value[column])
       );
-      const id = ins.rows[0].id;
-      await history.log(dto.entity, id, 'CREATE', value);
+      const id = ins.rows[0].id as number;
+      await log(dto.entity, id, 'CREATE', value);
       const { rows } = await pool.query(`${dto.select} WHERE t.id = $1`, [id]);
       res.status(201).json(toResponse(dto, rows[0]));
     } catch (err) { handleDbError(err, res); }
@@ -76,17 +76,17 @@ function crudRouter(dto) {
           entityId: Number(req.params.id),
           action: 'UPDATE',
           payload: { before: before.rows[0], after: value },
-          userId: req.session.user.id,
+          userId: req.session.user!.id,
         });
         return res.status(202).json({ pending: true, id: pending.id });
       }
 
-      const sets = cols.map((c, i) => `${c} = $${i + 1}`).join(', ');
+      const sets = cols.map((column, i) => `${column} = $${i + 1}`).join(', ');
       await pool.query(
         `UPDATE ${dto.table} SET ${sets} WHERE id = $${cols.length + 1}`,
-        [...cols.map((c) => value[c]), req.params.id]
+        [...cols.map((column) => value[column]), req.params.id]
       );
-      await history.log(dto.entity, Number(req.params.id), 'UPDATE', { before: before.rows[0], after: value });
+      await log(dto.entity, Number(req.params.id), 'UPDATE', { before: before.rows[0], after: value });
       const { rows } = await pool.query(`${dto.select} WHERE t.id = $1`, [req.params.id]);
       res.json(toResponse(dto, rows[0]));
     } catch (err) { handleDbError(err, res); }
@@ -102,17 +102,15 @@ function crudRouter(dto) {
           entityId: Number(req.params.id),
           action: 'DELETE',
           payload: { before: before.rows[0] },
-          userId: req.session.user.id,
+          userId: req.session.user!.id,
         });
         return res.status(202).json({ pending: true, id: pending.id });
       }
       await pool.query(`DELETE FROM ${dto.table} WHERE id = $1`, [req.params.id]);
-      await history.log(dto.entity, Number(req.params.id), 'DELETE', before.rows[0]);
+      await log(dto.entity, Number(req.params.id), 'DELETE', before.rows[0]);
       res.json({ deleted: true });
     } catch (err) { handleDbError(err, res); }
   });
 
   return router;
 }
-
-module.exports = crudRouter;

@@ -1,9 +1,9 @@
-// One DTO per entity. Request keys are camelCase, database columns are snake_case.
+import type { EntityDto } from '../types';
 
-const GENDERS = ['Male', 'Female', 'Other'];
-const STATUSES = ['Present', 'Absent', 'Late', 'Excused'];
+export const GENDERS = ['Male', 'Female', 'Other'] as const;
+export const STATUSES = ['Present', 'Absent', 'Late', 'Excused'] as const;
 
-const teacherDto = {
+export const teacherDto: EntityDto = {
   entity: 'teacher',
   table: 'teachers',
   select: 'SELECT t.* FROM teachers t',
@@ -15,7 +15,7 @@ const teacherDto = {
   ],
 };
 
-const classDto = {
+export const classDto: EntityDto = {
   entity: 'class',
   table: 'classes',
   select: `SELECT t.*, te.full_name AS teacher_name
@@ -29,7 +29,7 @@ const classDto = {
   extra: [{ key: 'teacherName', column: 'teacher_name' }],
 };
 
-const studentDto = {
+export const studentDto: EntityDto = {
   entity: 'student',
   table: 'students',
   select: `SELECT t.*, c.name AS class_name
@@ -45,7 +45,7 @@ const studentDto = {
   extra: [{ key: 'className', column: 'class_name' }],
 };
 
-const attendanceDto = {
+export const attendanceDto: EntityDto = {
   entity: 'attendance',
   table: 'attendance',
   select: `SELECT t.*, s.full_name AS student_name, c.name AS class_name
@@ -64,5 +64,3 @@ const attendanceDto = {
     { key: 'className', column: 'class_name' },
   ],
 };
-
-module.exports = { teacherDto, classDto, studentDto, attendanceDto, GENDERS, STATUSES };

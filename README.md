@@ -51,7 +51,7 @@ The backend serves the files in `frontend/` and the `/api` routes from the same 
 
 Two roles:
 
-- **Admin** can add, edit, and delete records immediately, approve or reject Operation changes, view History, and manage accounts.
+- **Admin** can add, edit, and delete records immediately, approve or reject Operation changes, view History, manage accounts, and set account passwords.
 - **Operation** can add, edit, and delete Students, Teachers, Classes, and Attendance. Those changes stay pending until an admin approves them. Operation cannot open History.
 
 On first start, if there are no accounts, the app creates an admin from `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env` (default `admin@school.edu` / `Admin123!`). **Create account** makes an Operation account. An admin can change the role later.
@@ -70,7 +70,7 @@ Google sign-in uses an OAuth **Web application** client. Set the authorized redi
 | GET | `/approvals` | pending Operation changes (admin approves or rejects) |
 | POST | `/api/auth/register`, `/api/auth/login`, `/api/auth/logout` | create account / sign in / sign out |
 | GET | `/auth/google` | sign in with Google |
-| GET / PUT / DELETE | `/api/users` | admin: list accounts, change role, delete |
+| GET / PUT / DELETE | `/api/users` | admin: list accounts, change role, set password, delete |
 
 ## How DTOs work
 

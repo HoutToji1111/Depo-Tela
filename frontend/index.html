@@ -12,13 +12,13 @@
   <div id="authScreen">
     <div class="auth-card">
       <h1>Student System</h1>
-      <p class="sub">Admins approve changes and manage accounts. Operation can add, edit, and delete Students, Teachers, Classes, and Attendance.</p>
+      <p class="sub">Sign in with your school account.</p>
       <div class="tabs" role="tablist">
         <button type="button" id="showSignIn" class="active">Sign in</button>
         <button type="button" id="showSignUp">Create account</button>
       </div>
 
-      <button type="button" id="googleBtn" class="google">
+      <button type="button" id="googleBtn" class="google" hidden>
         <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
           <path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.3 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3.1l5.7-5.7C34.2 6.1 29.4 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.7-.4-3.5z"/>
           <path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 16 19 12 24 12c3.1 0 5.8 1.2 8 3.1l5.7-5.7C34.2 6.1 29.4 4 24 4 16.3 4 9.6 8.3 6.3 14.7z"/>
@@ -27,8 +27,7 @@
         </svg>
         Continue with Google
       </button>
-      <p id="googleHint" class="hint" hidden>Google sign-in needs a client ID and secret in .env. Redirect URI: <code>http://localhost:3005/auth/google/callback</code></p>
-      <div class="or">or use email</div>
+      <div id="emailDivider" class="or" hidden>or use email</div>
 
       <form id="signInForm">
         <label for="inEmail">Email</label>
@@ -36,7 +35,6 @@
         <label for="inPassword">Password</label>
         <input id="inPassword" type="password" autocomplete="current-password" required>
         <button type="submit" class="primary">Sign in</button>
-        <p class="hint">Default admin: admin@school.edu / Admin123!</p>
       </form>
 
       <form id="signUpForm" hidden>
@@ -49,7 +47,6 @@
         <label for="upConfirm">Confirm password</label>
         <input id="upConfirm" type="password" autocomplete="new-password" required minlength="8">
         <button type="submit" class="primary">Create account</button>
-        <p class="hint">New accounts are Operation. An admin can change the role on the Accounts tab.</p>
       </form>
 
       <div id="authError" class="errors" hidden></div>

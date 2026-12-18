@@ -27,6 +27,23 @@ function accountJson(row) {
   return { ...publicUser(row), createdAt: row.created_at };
 }
 
+function parseAccountBody(body, { requirePassword } = {}) {
+  const fullName = String(body?.fullName || '').trim();
+  const email = String(body?.email || '').trim().toLowerCase();
+  const password = String(body?.password || '');
+  const role = body?.role || 'operation';
+  const errors = [];
+  if (!fullName) errors.push('Full name is required');
+  if (fullName.length > 100) errors.push('Full name must be at most 100 characters');
+  if (!EMAIL_RE.test(email)) errors.push('Email is not a valid email');
+  if (!ROLES.includes(role)) errors.push('Role must be admin or operation');
+  if (requirePassword || password) {
+    if (password.length < 8) errors.push('Password must be at least 8 characters');
+    if (password.length > 72) errors.push('Password must be at most 72 characters');
+  }
+  return { value: { fullName, email, password, role }, errors };
+}
+
 function startSession(req, row) {
   return new Promise((resolve, reject) => {
     req.session.regenerate((err) => {
@@ -370,6 +387,23 @@ usersRouter.get('/', async (req, res) => {
   }
 });
 
+usersRouter.post('/', async (req, res) => {
+  const { value, errors } = parseAccountBody(req.body, { requirePassword: true });
+  if (errors.length) return res.status(400).json({ errors });
+  try {
+    const hash = await bcrypt.hash(value.password, 10);
+    const ins = await pool.query(
+      `INSERT INTO users (full_name, email, password_hash, role) VALUES ($1, $2, $3, $4) RETURNING *`,
+      [value.fullName, value.email, hash, value.role]
+    );
+    res.status(201).json(accountJson(ins.rows[0]));
+  } catch (err) {
+    if (err.code === '23505') return res.status(409).json({ errors: ['An account with this email already exists.'] });
+    console.error(err);
+    res.status(500).json({ errors: ['Server error'] });
+  }
+});
+
 function accountId(req, res) {
   const id = Number(req.params.id);
   if (!Number.isInteger(id)) {
@@ -378,6 +412,28 @@ function accountId(req, res) {
   }
   return id;
 }
+
+usersRouter.put('/:id/password', async (req, res) => {
+  const id = accountId(req, res);
+  if (id == null) return;
+  const password = String(req.body?.password || '');
+  if (password.length < 8) return res.status(400).json({ errors: ['Password must be at least 8 characters'] });
+  if (password.length > 72) return res.status(400).json({ errors: ['Password must be at most 72 characters'] });
+
+  try {
+    const cur = await pool.query('SELECT id FROM users WHERE id = $1', [id]);
+    if (!cur.rows.length) return res.status(404).json({ errors: ['Account not found'] });
+    const hash = await bcrypt.hash(password, 10);
+    const updated = await pool.query(
+      'UPDATE users SET password_hash = $1 WHERE id = $2 RETURNING *',
+      [hash, id]
+    );
+    res.json(accountJson(updated.rows[0]));
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ errors: ['Server error'] });
+  }
+});
 
 usersRouter.put('/:id/role', async (req, res) => {
   const id = accountId(req, res);
@@ -406,6 +462,49 @@ usersRouter.put('/:id/role', async (req, res) => {
     res.json(accountJson(updated.rows[0]));
   } catch (err) {
     await client.query('ROLLBACK');
+    console.error(err);
+    res.status(500).json({ errors: ['Server error'] });
+  } finally {
+    client.release();
+  }
+});
+
+usersRouter.put('/:id', async (req, res) => {
+  const id = accountId(req, res);
+  if (id == null) return;
+  const { value, errors } = parseAccountBody(req.body, { requirePassword: false });
+  if (errors.length) return res.status(400).json({ errors });
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const cur = await client.query('SELECT * FROM users WHERE id = $1 FOR UPDATE', [id]);
+    if (!cur.rows.length) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ errors: ['Account not found'] });
+    }
+    if (cur.rows[0].role === 'admin' && value.role === 'operation') {
+      const admins = await client.query(`SELECT COUNT(*)::int AS n FROM users WHERE role = 'admin'`);
+      if (admins.rows[0].n <= 1) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ errors: ['There must be at least one admin'] });
+      }
+    }
+    const params = [value.fullName, value.email, value.role, id];
+    let sql = `UPDATE users SET full_name = $1, email = $2, role = $3`;
+    if (value.password) {
+      params.splice(3, 0, await bcrypt.hash(value.password, 10));
+      sql += `, password_hash = $4 WHERE id = $5`;
+    } else {
+      sql += ` WHERE id = $4`;
+    }
+    const updated = await client.query(sql + ' RETURNING *', params);
+    await client.query('COMMIT');
+    if (req.session.user.id === id) req.session.user = publicUser(updated.rows[0]);
+    res.json(accountJson(updated.rows[0]));
+  } catch (err) {
+    await client.query('ROLLBACK');
+    if (err.code === '23505') return res.status(409).json({ errors: ['An account with this email already exists.'] });
     console.error(err);
     res.status(500).json({ errors: ['Server error'] });
   } finally {

@@ -29,10 +29,10 @@ td.actions { white-space: nowrap; display: flex; gap: 6px; }
 .empty { padding: 24px; text-align: center; color: #7b8794; background: #fff; border-radius: 8px; }
 
 .badge { padding: 2px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; }
-.badge.CREATE, .badge.Present { background: #d4f4dd; color: #1e7a3a; }
+.badge.CREATE, .badge.Present, .badge.approved { background: #d4f4dd; color: #1e7a3a; }
 .badge.UPDATE, .badge.Late { background: #fff0c2; color: #8a6100; }
 .badge.DELETE, .badge.Absent { background: #fbd5d1; color: #a52a1f; }
-.badge.Excused, .badge.approved { background: #dbe7fb; color: #2a4f9e; }
+.badge.Excused { background: #dbe7fb; color: #2a4f9e; }
 .badge.pending { background: #fff0c2; color: #8a6100; }
 .badge.rejected { background: #fbd5d1; color: #a52a1f; }
 
@@ -61,6 +61,7 @@ header button.signout:hover { background: rgba(255,255,255,.12); }
 select.role-select { width: auto; padding: 4px 8px; }
 
 .noscript { padding: 24px; text-align: center; }
+[hidden] { display: none !important; }
 #authScreen, #app { display: none; }
 #app.open { display: block; }
 #authScreen.open { display: flex; min-height: 100vh; align-items: center; justify-content: center; padding: 24px 16px; }

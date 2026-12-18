@@ -51,6 +51,15 @@ const PAGES = {
     api: '/api/users',
     adminOnly: true,
     accounts: true,
+    columns: [
+      ['fullName', 'Name'], ['email', 'Email'], ['signIn', 'Sign-in'], ['role', 'Role'],
+    ],
+    fields: [
+      { key: 'fullName', label: 'Full name', type: 'text', required: true },
+      { key: 'email', label: 'Email', type: 'email', required: true },
+      { key: 'role', label: 'Role', type: 'select', source: 'roles', required: true },
+      { key: 'password', label: 'Password', type: 'password', required: true, optionalOnEdit: true },
+    ],
   },
 };
 
@@ -149,6 +158,7 @@ function setAuthMode(mode) {
 }
 
 function optionList(source) {
+  if (source === 'roles') return [{ value: 'admin', label: 'Admin' }, { value: 'operation', label: 'Operation' }];
   return (options[source] || []).map((o) => (typeof o === 'string' ? { value: o, label: o } : { value: o.id, label: o.label }));
 }
 
@@ -198,7 +208,7 @@ function buildNav() {
 async function load() {
   const page = PAGES[current];
   $('title').textContent = page.title;
-  const canWrite = canWriteRecords() && !page.accounts;
+  const canWrite = page.accounts ? currentUser.role === 'admin' : canWriteRecords();
   $('addBtn').hidden = !canWrite;
   $('accessNote').hidden = currentUser.role !== 'operation' || page.accounts;
   try {
@@ -222,8 +232,7 @@ async function load() {
 }
 
 function draw() {
-  if (PAGES[current].accounts) renderAccounts();
-  else render();
+  render();
 }
 
 function render() {
@@ -231,7 +240,7 @@ function render() {
   const q = $('search').value.toLowerCase();
   const data = rows.filter((r) => JSON.stringify(r).toLowerCase().includes(q));
   const wrap = $('tableWrap');
-  const canWrite = canWriteRecords();
+  const canWrite = PAGES[current].accounts ? currentUser.role === 'admin' : canWriteRecords();
 
   if (!data.length) { wrap.replaceChildren(el('div', { className: 'empty', textContent: 'No records found.' })); return; }
 
@@ -246,7 +255,9 @@ function render() {
       for (const [key, label, kind] of page.columns) {
         const td = el('td');
         td.dataset.label = label;
-        const text = r[key] ?? '';
+        let text = r[key] ?? '';
+        if (key === 'role') text = r.role === 'admin' ? 'Admin' : 'Operation';
+        if (key === 'signIn') text = signInMethod(r);
         if (kind === 'badge') td.append(el('span', { className: 'badge ' + text, textContent: text }));
         else td.textContent = text;
         tr.append(td);
@@ -255,9 +266,13 @@ function render() {
         const actions = el('td', { className: 'actions' });
         actions.dataset.label = 'Actions';
         actions.append(
-          el('button', { type: 'button', className: 'small', textContent: 'Edit', onclick: () => openForm(r) }),
-          el('button', { type: 'button', className: 'small danger', textContent: 'Delete', onclick: () => remove(r) })
+          el('button', { type: 'button', className: 'small', textContent: 'Edit', onclick: () => openForm(r) })
         );
+        if (!(page.accounts && r.id === currentUser.id)) {
+          actions.append(
+            el('button', { type: 'button', className: 'small danger', textContent: 'Delete', onclick: () => remove(r) })
+          );
+        }
         tr.append(actions);
       }
       tbody.append(tr);
@@ -265,85 +280,6 @@ function render() {
 
   table.append(el('thead', {}, head), tbody);
   wrap.replaceChildren(table);
-}
-
-function renderAccounts() {
-  const q = $('search').value.toLowerCase();
-  const data = rows.filter((r) => JSON.stringify(r).toLowerCase().includes(q));
-  const wrap = $('tableWrap');
-  if (!data.length) { wrap.replaceChildren(el('div', { className: 'empty', textContent: 'No accounts found.' })); return; }
-
-  const table = el('table');
-  const head = el('tr');
-  ['Name', 'Email', 'Sign-in', 'Role', 'Actions'].forEach((h) => head.append(el('th', { textContent: h })));
-  const tbody = el('tbody');
-
-  for (const r of data) {
-    const select = el('select', { className: 'role-select' });
-    select.setAttribute('aria-label', 'Role for ' + r.fullName);
-    for (const role of ['admin', 'operation']) {
-      const opt = el('option', { value: role, textContent: role === 'admin' ? 'Admin' : 'Operation' });
-      if (r.role === role) opt.selected = true;
-      select.append(opt);
-    }
-    select.onchange = () => changeRole(r, select);
-
-    const actions = el('td', { className: 'actions' });
-    actions.dataset.label = 'Actions';
-    if (r.id !== currentUser.id) {
-      actions.append(el('button', {
-        type: 'button',
-        className: 'small danger',
-        textContent: 'Delete',
-        onclick: () => deleteAccount(r),
-      }));
-    }
-
-    const nameTd = el('td', { textContent: r.fullName });
-    nameTd.dataset.label = 'Name';
-    const emailTd = el('td', { textContent: r.email });
-    emailTd.dataset.label = 'Email';
-    const signTd = el('td', { textContent: signInMethod(r) });
-    signTd.dataset.label = 'Sign-in';
-    const roleTd = el('td', {}, select);
-    roleTd.dataset.label = 'Role';
-    const tr = el('tr');
-    tr.append(nameTd, emailTd, signTd, roleTd, actions);
-    tbody.append(tr);
-  }
-
-  table.append(el('thead', {}, head), tbody);
-  wrap.replaceChildren(table);
-}
-
-async function changeRole(record, select) {
-  const previous = record.role;
-  try {
-    const updated = await api(`/api/users/${record.id}/role`, 'PUT', { role: select.value });
-    Object.assign(record, updated);
-    if (currentUser.id === updated.id) {
-      currentUser = { ...currentUser, role: updated.role };
-      showMessage(updated.role === 'admin' ? 'You are now an admin' : 'You are now an operation account');
-      enterApp();
-      return;
-    }
-    showMessage('Role updated');
-  } catch (err) {
-    select.value = previous;
-    showMessage(err.message, true);
-  }
-}
-
-async function deleteAccount(record) {
-  if (!confirm(`Delete ${record.fullName}'s account?`)) return;
-  try {
-    await api(`/api/users/${record.id}`, 'DELETE');
-    rows = rows.filter((r) => r.id !== record.id);
-    showMessage('Account deleted');
-    draw();
-  } catch (err) {
-    showMessage(err.message, true);
-  }
 }
 
 // ---- Create / edit form --------------------------------------------------
@@ -356,7 +292,11 @@ function openForm(record) {
   const box = $('fields');
   box.replaceChildren();
   for (const f of page.fields) {
-    box.append(el('label', { textContent: f.label + (f.required ? ' *' : ''), htmlFor: 'f_' + f.key }));
+    const optional = record && f.optionalOnEdit;
+    box.append(el('label', {
+      textContent: (optional ? f.label + ' (leave blank to keep)' : f.label + (f.required ? ' *' : '')),
+      htmlFor: 'f_' + f.key,
+    }));
     let input;
     if (f.type === 'select') {
       input = el('select', { id: 'f_' + f.key });
@@ -364,8 +304,15 @@ function openForm(record) {
       for (const o of optionList(f.source)) input.append(el('option', { value: o.value, textContent: o.label }));
     } else {
       input = el('input', { id: 'f_' + f.key, type: f.type });
+      if (f.type === 'password') {
+        input.autocomplete = 'new-password';
+        if (!optional) input.minLength = 8;
+      }
     }
+    if (optional) input.required = false;
+    else if (f.required) input.required = true;
     let value = record ? record[f.key] : '';
+    if (f.type === 'password') value = '';
     if (!record && f.today) value = new Date().toISOString().slice(0, 10);
     input.value = value ?? '';
     box.append(input);
@@ -377,7 +324,11 @@ $('form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const page = PAGES[current];
   const body = {};
-  for (const f of page.fields) body[f.key] = $('f_' + f.key).value;
+  for (const f of page.fields) {
+    const val = $('f_' + f.key).value;
+    if (f.optionalOnEdit && editingId && !val) continue;
+    body[f.key] = val;
+  }
   try {
     const result = editingId
       ? await api(`${page.api}/${editingId}`, 'PUT', body)
@@ -450,7 +401,8 @@ async function boot() {
   if (authError) history.replaceState({}, '', location.pathname);
   try {
     const cfg = await api('/api/auth/config');
-    $('googleHint').hidden = !!cfg.google;
+    $('googleBtn').hidden = !cfg.google;
+    $('emailDivider').hidden = !cfg.google;
     const { user } = await api('/api/auth/me');
     if (user) {
       currentUser = user;

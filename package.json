@@ -1,0 +1,9 @@
+{
+  "name": "student-system",
+  "private": true,
+  "description": "Student system — frontend and backend in separate folders",
+  "scripts": {
+    "start": "npm start --prefix backend",
+    "dev": "npm run dev --prefix backend"
+  }
+}

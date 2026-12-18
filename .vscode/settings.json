@@ -1,0 +1,11 @@
+{
+  "remote.autoForwardPorts": true,
+  "remote.autoForwardPortsSource": "hybrid",
+  "remote.portsAttributes": {
+    "3005": {
+      "label": "Student System",
+      "onAutoForward": "notify",
+      "protocol": "http"
+    }
+  }
+}

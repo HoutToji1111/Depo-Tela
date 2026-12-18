@@ -1,0 +1,458 @@
+const crypto = require('crypto');
+const express = require('express');
+const bcrypt = require('bcryptjs');
+const pool = require('./db');
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const ROLES = ['admin', 'operation'];
+
+let dummyHash = null;
+
+function baseUrl() {
+  return (process.env.APP_URL || `http://localhost:${process.env.PORT || 3005}`).replace(/\/$/, '');
+}
+
+function publicUser(row) {
+  return {
+    id: row.id,
+    fullName: row.full_name,
+    email: row.email,
+    role: row.role,
+    hasPassword: Boolean(row.password_hash),
+    google: Boolean(row.google_id),
+  };
+}
+
+function accountJson(row) {
+  return { ...publicUser(row), createdAt: row.created_at };
+}
+
+function startSession(req, row) {
+  return new Promise((resolve, reject) => {
+    req.session.regenerate((err) => {
+      if (err) return reject(err);
+      req.session.user = publicUser(row);
+      req.session.save((saveErr) => (saveErr ? reject(saveErr) : resolve(req.session.user)));
+    });
+  });
+}
+
+function sameState(a, b) {
+  const left = Buffer.from(String(a || ''));
+  const right = Buffer.from(String(b || ''));
+  if (left.length === 0 || left.length !== right.length) return false;
+  return crypto.timingSafeEqual(left, right);
+}
+
+async function ensureReady() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS users (
+      id            SERIAL PRIMARY KEY,
+      full_name     VARCHAR(100) NOT NULL,
+      email         VARCHAR(120) NOT NULL UNIQUE,
+      password_hash TEXT,
+      google_id     VARCHAR(255) UNIQUE,
+      role          VARCHAR(12) NOT NULL DEFAULT 'operation' CHECK (role IN ('admin', 'operation')),
+      created_at    TIMESTAMP NOT NULL DEFAULT NOW(),
+      CONSTRAINT users_email_lower CHECK (email = lower(email)),
+      CONSTRAINT users_has_login CHECK (password_hash IS NOT NULL OR google_id IS NOT NULL)
+    )
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS "session" (
+      "sid" varchar NOT NULL PRIMARY KEY,
+      "sess" json NOT NULL,
+      "expire" timestamp(6) NOT NULL
+    )
+  `);
+  await pool.query('CREATE INDEX IF NOT EXISTS "IDX_session_expire" ON "session" ("expire")');
+
+  await pool.query(`
+    DO $$
+    DECLARE r record;
+    BEGIN
+      FOR r IN
+        SELECT conname FROM pg_constraint
+        WHERE conrelid = 'users'::regclass AND contype = 'c'
+          AND pg_get_constraintdef(oid) ILIKE '%role%'
+          AND conname NOT IN ('users_email_lower', 'users_has_login')
+      LOOP
+        EXECUTE 'ALTER TABLE users DROP CONSTRAINT ' || quote_ident(r.conname);
+      END LOOP;
+    END $$
+  `);
+  await pool.query(`UPDATE users SET role = 'operation' WHERE role = 'user'`);
+  await pool.query(`ALTER TABLE users ALTER COLUMN role SET DEFAULT 'operation'`);
+  await pool.query(`ALTER TABLE users ALTER COLUMN role TYPE VARCHAR(12)`);
+  await pool.query(`
+    DO $$ BEGIN
+      ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'operation'));
+    EXCEPTION WHEN duplicate_object THEN NULL;
+    END $$
+  `);
+
+  dummyHash = await bcrypt.hash('dummy-password', 10);
+
+  const { rows } = await pool.query('SELECT COUNT(*)::int AS n FROM users');
+  if (rows[0].n > 0) return;
+
+  const email = String(process.env.ADMIN_EMAIL || 'admin@school.edu').trim().toLowerCase();
+  const password = String(process.env.ADMIN_PASSWORD || 'Admin123!');
+  if (!EMAIL_RE.test(email)) throw new Error('ADMIN_EMAIL is not a valid email');
+  if (password.length < 8) throw new Error('ADMIN_PASSWORD must be at least 8 characters');
+
+  const hash = await bcrypt.hash(password, 10);
+  await pool.query(
+    `INSERT INTO users (full_name, email, password_hash, role) VALUES ('Admin', $1, $2, 'admin')`,
+    [email, hash]
+  );
+  console.log(`Created admin account: ${email}`);
+}
+
+/** Signed-in users only. Also picks up a role change or a deleted account. */
+async function requireAuth(req, res, next) {
+  if (!req.session.user) return res.status(401).json({ errors: ['Please sign in'] });
+  try {
+    const { rows } = await pool.query('SELECT id, role FROM users WHERE id = $1', [req.session.user.id]);
+    if (!rows.length) {
+      return req.session.destroy(() => {
+        res.clearCookie('sid', { path: '/' });
+        res.status(401).json({ errors: ['Please sign in'] });
+      });
+    }
+    if (req.session.user.role !== rows[0].role) req.session.user.role = rows[0].role;
+    next();
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ errors: ['Server error'] });
+  }
+}
+
+/** HTML pages: send the visitor back to sign in instead of JSON. */
+async function requirePage(req, res, next) {
+  if (!req.session.user) return res.redirect('/');
+  try {
+    const { rows } = await pool.query('SELECT id, role FROM users WHERE id = $1', [req.session.user.id]);
+    if (!rows.length) {
+      return req.session.destroy(() => {
+        res.clearCookie('sid', { path: '/' });
+        res.redirect('/');
+      });
+    }
+    if (req.session.user.role !== rows[0].role) req.session.user.role = rows[0].role;
+    next();
+  } catch (err) {
+    console.error(err);
+    res.status(500).send('Server error');
+  }
+}
+
+function requireAdminPage(req, res, next) {
+  if (req.session.user?.role !== 'admin') return res.redirect('/');
+  next();
+}
+
+async function findOrCreateGoogleUser(profile) {
+  const email = String(profile.email || '').trim().toLowerCase();
+  if (!email || profile.email_verified !== true) {
+    throw new Error('Google did not share a verified email');
+  }
+  const googleId = String(profile.sub || '');
+  if (!googleId) throw new Error('Google sign-in failed. Please try again.');
+  const name = String(profile.name || email).trim().slice(0, 100) || email;
+
+  const found = await pool.query(
+    'SELECT * FROM users WHERE google_id = $1 OR email = $2',
+    [googleId, email]
+  );
+  if (found.rows.length) {
+    const user = found.rows[0];
+    if (user.google_id && user.google_id !== googleId) {
+      throw new Error('This email is already linked to a different Google account');
+    }
+    if (!user.google_id) {
+      await pool.query('UPDATE users SET google_id = $1 WHERE id = $2', [googleId, user.id]);
+      user.google_id = googleId;
+    }
+    return user;
+  }
+
+  const count = await pool.query('SELECT COUNT(*)::int AS n FROM users');
+  const role = count.rows[0].n === 0 ? 'admin' : 'operation';
+  try {
+    const ins = await pool.query(
+      `INSERT INTO users (full_name, email, google_id, role) VALUES ($1, $2, $3, $4) RETURNING *`,
+      [name, email, googleId, role]
+    );
+    return ins.rows[0];
+  } catch (err) {
+    if (err.code !== '23505') throw err;
+    const again = await pool.query('SELECT * FROM users WHERE google_id = $1 OR email = $2', [googleId, email]);
+    if (!again.rows.length) throw err;
+    return again.rows[0];
+  }
+}
+
+const authRouter = express.Router();
+authRouter.use((req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  next();
+});
+
+authRouter.get('/config', (req, res) => {
+  res.json({
+    google: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
+  });
+});
+
+authRouter.get('/me', async (req, res) => {
+  if (!req.session.user) return res.json({ user: null });
+  try {
+    const { rows } = await pool.query('SELECT * FROM users WHERE id = $1', [req.session.user.id]);
+    if (!rows.length) {
+      return req.session.destroy(() => {
+        res.clearCookie('sid', { path: '/' });
+        res.json({ user: null });
+      });
+    }
+    req.session.user = publicUser(rows[0]);
+    res.json({ user: req.session.user });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ errors: ['Server error'] });
+  }
+});
+
+authRouter.post('/register', async (req, res) => {
+  const fullName = String(req.body?.fullName || '').trim();
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const password = String(req.body?.password || '');
+  const errors = [];
+  if (!fullName) errors.push('Full name is required');
+  if (fullName.length > 100) errors.push('Full name must be at most 100 characters');
+  if (!EMAIL_RE.test(email)) errors.push('Email is not a valid email');
+  if (password.length < 8) errors.push('Password must be at least 8 characters');
+  if (password.length > 72) errors.push('Password must be at most 72 characters');
+  if (errors.length) return res.status(400).json({ errors });
+
+  try {
+    const count = await pool.query('SELECT COUNT(*)::int AS n FROM users');
+    const role = count.rows[0].n === 0 ? 'admin' : 'operation';
+    const hash = await bcrypt.hash(password, 10);
+    const ins = await pool.query(
+      `INSERT INTO users (full_name, email, password_hash, role) VALUES ($1, $2, $3, $4) RETURNING *`,
+      [fullName, email, hash, role]
+    );
+    const user = await startSession(req, ins.rows[0]);
+    res.status(201).json({ user });
+  } catch (err) {
+    if (err.code === '23505') return res.status(409).json({ errors: ['An account with this email already exists.'] });
+    console.error(err);
+    res.status(500).json({ errors: ['Server error'] });
+  }
+});
+
+authRouter.post('/login', async (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const password = String(req.body?.password || '');
+  try {
+    const { rows } = await pool.query('SELECT * FROM users WHERE email = $1', [email]);
+    const user = rows[0];
+    if (!user) {
+      await bcrypt.compare(password, dummyHash);
+      return res.status(401).json({ errors: ['Email or password is incorrect'] });
+    }
+    if (!user.password_hash) {
+      return res.status(400).json({ errors: ['This account uses Google sign-in.'] });
+    }
+    const ok = await bcrypt.compare(password, user.password_hash);
+    if (!ok) return res.status(401).json({ errors: ['Email or password is incorrect'] });
+    const sessionUser = await startSession(req, user);
+    res.json({ user: sessionUser });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ errors: ['Server error'] });
+  }
+});
+
+authRouter.post('/logout', (req, res) => {
+  req.session.destroy(() => {
+    res.clearCookie('sid', { path: '/' });
+    res.json({ ok: true });
+  });
+});
+
+const googleRouter = express.Router();
+
+googleRouter.get('/google', (req, res) => {
+  if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
+    return res.redirect('/?authError=' + encodeURIComponent(
+      'Google sign-in is not configured yet. Add the client ID and secret to .env and restart.'
+    ));
+  }
+  const state = crypto.randomBytes(16).toString('hex');
+  req.session.oauthState = state;
+  const params = new URLSearchParams({
+    client_id: process.env.GOOGLE_CLIENT_ID,
+    redirect_uri: `${baseUrl()}/auth/google/callback`,
+    response_type: 'code',
+    scope: 'openid email profile',
+    state,
+    prompt: 'select_account',
+  });
+  req.session.save((err) => {
+    if (err) {
+      console.error(err);
+      return res.redirect('/?authError=' + encodeURIComponent('Could not start Google sign-in'));
+    }
+    res.redirect('https://accounts.google.com/o/oauth2/v2/auth?' + params.toString());
+  });
+});
+
+googleRouter.get('/google/callback', async (req, res) => {
+  const fail = (message) => res.redirect('/?authError=' + encodeURIComponent(message));
+  try {
+    if (req.query.error) {
+      return fail(req.query.error === 'access_denied' ? 'Google sign-in was cancelled' : 'Google sign-in was rejected');
+    }
+    if (!req.query.code || !sameState(req.query.state, req.session.oauthState)) {
+      return fail('Google sign-in failed. Please try again.');
+    }
+    delete req.session.oauthState;
+
+    const body = new URLSearchParams({
+      code: String(req.query.code),
+      client_id: process.env.GOOGLE_CLIENT_ID,
+      client_secret: process.env.GOOGLE_CLIENT_SECRET,
+      redirect_uri: `${baseUrl()}/auth/google/callback`,
+      grant_type: 'authorization_code',
+    });
+    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body,
+    });
+    const token = await tokenRes.json().catch(() => ({}));
+    if (!tokenRes.ok) throw new Error(token.error_description || 'Google sign-in was rejected');
+
+    const profileRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${token.access_token}` },
+    });
+    const profile = await profileRes.json().catch(() => ({}));
+    if (!profileRes.ok) throw new Error('Could not read the Google account');
+
+    const row = await findOrCreateGoogleUser(profile);
+    await startSession(req, row);
+    res.redirect('/');
+  } catch (err) {
+    console.error('Google sign-in failed:', err.message);
+    fail('Google sign-in failed. Please try again.');
+  }
+});
+
+const usersRouter = express.Router();
+usersRouter.use((req, res, next) => {
+  if (req.session.user?.role !== 'admin') {
+    return res.status(403).json({ errors: ['Only an admin can manage accounts'] });
+  }
+  next();
+});
+
+usersRouter.get('/', async (req, res) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT * FROM users ORDER BY CASE role WHEN 'admin' THEN 0 ELSE 1 END, full_name`
+    );
+    res.json(rows.map(accountJson));
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ errors: ['Server error'] });
+  }
+});
+
+function accountId(req, res) {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) {
+    res.status(400).json({ errors: ['Invalid account'] });
+    return null;
+  }
+  return id;
+}
+
+usersRouter.put('/:id/role', async (req, res) => {
+  const id = accountId(req, res);
+  if (id == null) return;
+  const role = req.body?.role;
+  if (!ROLES.includes(role)) return res.status(400).json({ errors: ['Role must be admin or operation'] });
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const cur = await client.query('SELECT * FROM users WHERE id = $1 FOR UPDATE', [id]);
+    if (!cur.rows.length) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ errors: ['Account not found'] });
+    }
+    if (cur.rows[0].role === 'admin' && role === 'operation') {
+      const admins = await client.query(`SELECT COUNT(*)::int AS n FROM users WHERE role = 'admin'`);
+      if (admins.rows[0].n <= 1) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ errors: ['There must be at least one admin'] });
+      }
+    }
+    const updated = await client.query('UPDATE users SET role = $1 WHERE id = $2 RETURNING *', [role, id]);
+    await client.query('COMMIT');
+    if (req.session.user.id === id) req.session.user.role = role;
+    res.json(accountJson(updated.rows[0]));
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error(err);
+    res.status(500).json({ errors: ['Server error'] });
+  } finally {
+    client.release();
+  }
+});
+
+usersRouter.delete('/:id', async (req, res) => {
+  const id = accountId(req, res);
+  if (id == null) return;
+  if (req.session.user.id === id) {
+    return res.status(400).json({ errors: ['You cannot delete your own account'] });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const cur = await client.query('SELECT * FROM users WHERE id = $1 FOR UPDATE', [id]);
+    if (!cur.rows.length) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ errors: ['Account not found'] });
+    }
+    if (cur.rows[0].role === 'admin') {
+      const admins = await client.query(`SELECT COUNT(*)::int AS n FROM users WHERE role = 'admin'`);
+      if (admins.rows[0].n <= 1) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ errors: ['There must be at least one admin'] });
+      }
+    }
+    await client.query('DELETE FROM users WHERE id = $1', [id]);
+    await client.query('COMMIT');
+    res.json({ deleted: true });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error(err);
+    res.status(500).json({ errors: ['Server error'] });
+  } finally {
+    client.release();
+  }
+});
+
+module.exports = {
+  authRouter,
+  googleRouter,
+  usersRouter,
+  requireAuth,
+  requirePage,
+  requireAdminPage,
+  ensureReady,
+};

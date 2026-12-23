@@ -1,7 +1,7 @@
 {
-  "name": "student-system",
+  "name": "depo-tela-gas-station",
   "version": "1.0.0",
-  "description": "Student system backend (Express + PostgreSQL + TypeScript)",
+  "description": "Depo Tela Gas Station backend (Express + PostgreSQL + TypeScript)",
   "main": "src/server.ts",
   "scripts": {
     "start": "tsx src/server.ts",

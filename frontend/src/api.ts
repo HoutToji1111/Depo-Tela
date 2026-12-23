@@ -2,7 +2,7 @@ import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { Options, User } from './types';
 
-const SESSION_KEY = 'student-system.session';
+const SESSION_KEY = 'depo-tela-gas-station.session';
 
 function apiBase() {
   if (Platform.OS === 'web' && typeof window !== 'undefined') return window.location.origin;

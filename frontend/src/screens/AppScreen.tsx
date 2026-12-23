@@ -1,14 +1,38 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Platform, ScrollView, Text, TextInput, TouchableOpacity, useWindowDimensions, View } from 'react-native';
+import { Alert, Platform, Pressable, ScrollView, Text, TextInput, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { api, ApiError, fetchOptions } from '../api';
 import { useAuth } from '../auth';
-import { navKeys, navLabel, PAGES } from '../catalog';
+import { CUSTOMER_NAV, HISTORY_NAV, PRICE_NAV, isCustomerPage, isHistoryPage, isPricePage, navKeys, navLabel, PAGES, readCurrentPage, writeCurrentPage } from '../catalog';
 import { Badge, Empty, Notice, PrimaryButton, ResponsiveTable, SmallButton } from '../components/ui';
-import type { ApprovalRow, HistoryRow, Options, PageKey, RecordRow } from '../types';
+import { formatDate, toIsoDate } from '../dates';
+import type { Options, PageKey, RecordRow, WholesaleToday } from '../types';
 import { FormModal } from './FormModal';
 
 function cellText(row: RecordRow, key: string) {
+  if (key === 'pricePerLiter' || key === 'pricePerLiter2' || key === 'totalPay' || key === 'totalPay1' || key === 'totalPay2' || key === 'grandTotal') {
+    if (row[key] == null || row[key] === '') return '';
+    const amount = Number(row[key]);
+    if (!Number.isFinite(amount)) return '';
+    if ((key === 'pricePerLiter' || key === 'pricePerLiter2') && (row.customerType === 'wholesale' || row.fuelCans != null)) {
+      return `${amount.toLocaleString('en-US')} ៛ / 30L`;
+    }
+    return `${amount.toLocaleString('en-US')} ៛`;
+  }
+  if (key === 'liters' || key === 'liters2') {
+    if (row[key] == null || row[key] === '') return '';
+    const amount = Number(row[key]);
+    return Number.isFinite(amount) ? `${amount.toLocaleString('en-US')} L` : '';
+  }
+  if (key === 'fuelCans' || key === 'fuelCans2') {
+    if (row[key] == null || row[key] === '') return '';
+    const amount = Number(row[key]);
+    if (!Number.isFinite(amount)) return '';
+    return `${amount.toLocaleString('en-US')} can${amount === 1 ? '' : 's'}`;
+  }
+  if (key === 'saleDate' || key === 'effectiveDate' || key === 'orderDate') {
+    return formatDate(row[key]);
+  }
   if (key === 'role') return row.role === 'admin' ? 'Admin' : 'Operation';
   if (key === 'signIn') {
     if (row.google && row.hasPassword) return 'Google and password';
@@ -19,23 +43,73 @@ function cellText(row: RecordRow, key: string) {
   return value == null ? '' : String(value);
 }
 
+function orderId(row: RecordRow) {
+  return Number(row.orderId ?? row.id);
+}
+
+function orderRecord(orders: RecordRow[], row: RecordRow) {
+  return orders.find((item) => item.id === orderId(row)) || row;
+}
+
+function wholesaleFuelRows(orders: RecordRow[]) {
+  const list: RecordRow[] = [];
+  for (const order of orders) {
+    list.push({
+      ...order,
+      id: order.id * 10 + 1,
+      orderId: order.id,
+      fuelType: order.fuelType,
+      fuelCans: order.fuelCans,
+      totalPay: order.totalPay1 ?? order.totalPay,
+      grandTotal: order.totalPay,
+    });
+    if (order.fuelType2) {
+      list.push({
+        ...order,
+        id: order.id * 10 + 2,
+        orderId: order.id,
+        fuelType: order.fuelType2,
+        fuelCans: order.fuelCans2,
+        totalPay: order.totalPay2,
+        grandTotal: order.totalPay,
+      });
+    }
+  }
+  return list;
+}
+
+function keepWholesaleOrders(rows: RecordRow[], match: (row: RecordRow) => boolean) {
+  const orderIds = new Set(rows.filter(match).map((row) => orderId(row)));
+  return rows.filter((row) => orderIds.has(orderId(row)));
+}
+
 export function AppScreen() {
   const { user, signOut, refresh } = useAuth();
-  const compact = useWindowDimensions().width < 900;
-  const [tab, setTab] = useState<PageKey>('students');
+  const width = useWindowDimensions().width;
+  const compact = width < 900;
+  const [tab, setTab] = useState<PageKey>(() => readCurrentPage(user?.role));
   const [query, setQuery] = useState('');
+  const [historyDate, setHistoryDate] = useState('');
   const [rows, setRows] = useState<RecordRow[]>([]);
-  const [approvals, setApprovals] = useState<ApprovalRow[]>([]);
-  const [history, setHistory] = useState<HistoryRow[]>([]);
+  const [wholesaleToday, setWholesaleToday] = useState<WholesaleToday | null>(null);
   const [options, setOptions] = useState<Options | null>(null);
-  const [approvalFilter, setApprovalFilter] = useState('pending');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [editing, setEditing] = useState<RecordRow | null | undefined>(undefined);
   const [formError, setFormError] = useState('');
+  const [customerMenuOpen, setCustomerMenuOpen] = useState(false);
+  const [priceMenuOpen, setPriceMenuOpen] = useState(false);
+  const [historyMenuOpen, setHistoryMenuOpen] = useState(false);
 
   const keys = navKeys(user!.role);
-  const page = tab === 'approvals' || tab === 'history' ? null : PAGES[tab];
+  const historyPage = isHistoryPage(tab);
+  const page = historyPage ? null : PAGES[tab];
+  const orderPage = tab === 'wholesaleOrders';
+  const historyWholesale = tab === 'historyWholesale';
+  const historyColumns = useMemo<[string, string, string?][]>(() => {
+    if (!historyPage) return [];
+    return historyWholesale ? PAGES.wholesaleOrders.columns : PAGES.customerTrucks.columns;
+  }, [historyPage, historyWholesale]);
   const canWrite = tab === 'accounts' ? user!.role === 'admin' : Boolean(user);
 
   const flash = useCallback((text: string, isError = false) => {
@@ -51,40 +125,74 @@ export function AppScreen() {
     try {
       const me = await refresh();
       if (!me) return;
-      if (tab === 'approvals') {
-        const status = me.role === 'admin' ? `?status=${approvalFilter}` : '';
-        setApprovals(await api<ApprovalRow[]>(`/api/approvals${status}`));
+      if (isHistoryPage(tab)) {
+        setRows(await api<RecordRow[]>(`/api/history?type=${tab === 'historyVehicle' ? 'vehicle' : 'wholesale'}`));
         return;
       }
-      if (tab === 'history') {
-        setHistory(await api<HistoryRow[]>('/api/history'));
+      if (tab === 'wholesaleOrders') {
+        setOptions(await fetchOptions());
+        const [orders, report] = await Promise.all([
+          api<RecordRow[]>('/api/wholesale-orders'),
+          api<WholesaleToday>('/api/wholesale-today'),
+        ]);
+        setRows(orders);
+        setWholesaleToday(report);
         return;
       }
       if (tab !== 'accounts') setOptions(await fetchOptions());
-      setRows(await api<RecordRow[]>(PAGES[tab].api));
+      if (!isHistoryPage(tab)) setRows(await api<RecordRow[]>(PAGES[tab].api));
     } catch (err) {
       flash(err instanceof ApiError ? err.message : 'Could not load', true);
     }
-  }, [tab, approvalFilter, refresh, flash]);
+  }, [tab, refresh, flash]);
 
   useEffect(() => {
     load();
   }, [load]);
 
+  useEffect(() => {
+    writeCurrentPage(tab);
+  }, [tab]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onHashChange = () => setTab(readCurrentPage(user?.role));
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, [user?.role]);
+
   const filteredRows = useMemo(() => {
     const q = query.toLowerCase();
-    return rows.filter((row) => JSON.stringify(row).toLowerCase().includes(q));
-  }, [rows, query]);
+    const date = historyDate.trim();
+    const source = orderPage || historyWholesale ? wholesaleFuelRows(rows) : rows;
+    const columns: [string, string, string?][] | undefined = historyPage ? historyColumns : page?.columns;
+    const match = (row: RecordRow) => {
+      if (historyPage && date) {
+        const rowDate = toIsoDate(row.orderDate ?? row.saleDate ?? '');
+        if (rowDate !== toIsoDate(date)) return false;
+      }
+      if (!q) return true;
+      if ((orderPage || historyPage) && columns) {
+        return columns.some(([key]) => cellText(row, key).toLowerCase().includes(q));
+      }
+      return JSON.stringify(row).toLowerCase().includes(q);
+    };
+    if (orderPage || historyWholesale) return keepWholesaleOrders(source, match);
+    return source.filter(match);
+  }, [rows, query, historyDate, orderPage, historyPage, historyWholesale, historyColumns, page]);
 
   async function save(body: Record<string, string>) {
     if (!page) return;
     try {
       setFormError('');
-      const result = editing
-        ? await api<{ pending?: boolean }>(`${page.api}/${editing.id}`, 'PUT', body)
-        : await api<{ pending?: boolean }>(page.api, 'POST', body);
+      const payload = { ...body };
+      for (const field of page.fields) {
+        if (field.type === 'date' && payload[field.key]) payload[field.key] = toIsoDate(payload[field.key]);
+      }
+      if (editing) await api(`${page.api}/${editing.id}`, 'PUT', payload);
+      else await api(page.api, 'POST', payload);
       setEditing(undefined);
-      flash(result.pending ? 'Submitted for admin approval' : editing ? 'Updated successfully' : 'Created successfully');
+      flash(editing ? 'Updated successfully' : 'Created successfully');
       load();
     } catch (err) {
       setFormError(err instanceof ApiError ? err.message : 'Could not save');
@@ -95,8 +203,8 @@ export function AppScreen() {
     if (!page) return;
     const run = async () => {
       try {
-        const result = await api<{ pending?: boolean }>(`${page.api}/${row.id}`, 'DELETE');
-        flash(result.pending ? 'Delete submitted for admin approval' : 'Deleted');
+        await api(`${page.api}/${orderId(row)}`, 'DELETE');
+        flash('Deleted');
         load();
       } catch (err) {
         flash(err instanceof ApiError ? err.message : 'Could not delete', true);
@@ -112,76 +220,103 @@ export function AppScreen() {
     ]);
   }
 
-  async function decide(id: number, action: 'approve' | 'reject') {
-    try {
-      await api(`/api/approvals/${id}/${action}`, 'POST');
-      flash(action === 'approve' ? 'Change approved' : 'Change rejected');
-      load();
-    } catch (err) {
-      flash(err instanceof ApiError ? err.message : 'Could not update request', true);
-    }
-  }
-
-  async function clearApproval(id: number) {
-    const run = async () => {
-      try {
-        await api(`/api/approvals/${id}/clear`, 'POST');
-        flash('Request cleared');
-        load();
-      } catch (err) {
-        flash(err instanceof ApiError ? err.message : 'Could not clear request', true);
-      }
-    };
-    if (Platform.OS === 'web') {
-      if (typeof window !== 'undefined' && window.confirm('Remove this reviewed request from Approvals?')) await run();
-      return;
-    }
-    Alert.alert('Clear', 'Remove this reviewed request from Approvals?', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Clear', onPress: () => { void run(); } },
-    ]);
-  }
-
-  async function clearReviewed() {
-    const label = approvalFilter === 'pending' ? 'approved and rejected' : approvalFilter;
-    const run = async () => {
-      try {
-        const status = approvalFilter === 'pending' ? '' : `?status=${approvalFilter}`;
-        await api(`/api/approvals/clear${status}`, 'POST');
-        flash('Reviewed requests cleared');
-        load();
-      } catch (err) {
-        flash(err instanceof ApiError ? err.message : 'Could not clear requests', true);
-      }
-    };
-    if (Platform.OS === 'web') {
-      if (typeof window !== 'undefined' && window.confirm(`Clear ${label} requests from Approvals?`)) await run();
-      return;
-    }
-    Alert.alert('Clear', `Clear ${label} requests from Approvals?`, [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Clear', onPress: () => { void run(); } },
-    ]);
-  }
-
-  const title = tab === 'approvals' ? navLabel('approvals', user!.role) : tab === 'history' ? 'History' : page?.title;
-  const showSearch = tab !== 'approvals' && tab !== 'history';
+  const title = historyPage
+    ? (historyWholesale ? 'Wholesale order history' : 'Vehicle history')
+    : page?.title;
+  const showSearch = true;
   const showAdd = Boolean(page && canWrite);
-  const showClear = tab === 'approvals' && user!.role === 'admin' && approvalFilter !== 'pending' && approvals.length;
-  const nav = keys.map((key) => {
+  const customerActive = isCustomerPage(tab);
+  const priceActive = isPricePage(tab);
+  const historyActive = historyPage;
+  const menuOpen = customerMenuOpen || priceMenuOpen || historyMenuOpen;
+  const closeMenus = () => {
+    setCustomerMenuOpen(false);
+    setPriceMenuOpen(false);
+    setHistoryMenuOpen(false);
+  };
+  const navButton = (key: PageKey) => {
     const active = tab === key;
     return (
       <TouchableOpacity
         key={key}
         className={`rounded-md px-3 py-2 ${active ? 'bg-white' : 'bg-transparent'}`}
-        onPress={() => { setTab(key); setQuery(''); }}
+        onPress={() => {
+          closeMenus();
+          setTab(key);
+          setQuery('');
+          setHistoryDate('');
+        }}
       >
         <Text className={`text-sm ${active ? 'font-semibold text-navy' : 'text-slate-300'}`}>
           {navLabel(key, user!.role)}
         </Text>
       </TouchableOpacity>
     );
-  });
+  };
+  const dropdown = (
+    label: string,
+    items: PageKey[],
+    open: boolean,
+    active: boolean,
+    onToggle: () => void
+  ) => (
+    <View className="relative z-50">
+      <TouchableOpacity
+        className={`flex-row items-center gap-1 rounded-md px-3 py-2 ${active || open ? 'bg-white' : 'bg-transparent'}`}
+        onPress={onToggle}
+      >
+        <Text className={`text-sm ${active || open ? 'font-semibold text-navy' : 'text-slate-300'}`}>
+          {label}
+        </Text>
+        <Text className={`text-xs ${active || open ? 'text-navy' : 'text-slate-300'}`}>
+          {open ? '▴' : '▾'}
+        </Text>
+      </TouchableOpacity>
+      {open ? (
+        <View className="absolute left-0 top-full z-50 mt-1 min-w-[220px] overflow-hidden rounded-md bg-[#16325c] shadow-lg">
+          {items.map((key, index) => {
+            const itemActive = tab === key;
+            return (
+              <TouchableOpacity
+                key={key}
+                className={`px-4 py-3 ${index > 0 ? 'border-t border-white/15' : ''} ${itemActive ? 'bg-white/10' : ''}`}
+                onPress={() => {
+                  setTab(key);
+                  setQuery('');
+                  setHistoryDate('');
+                  closeMenus();
+                }}
+              >
+                <Text className="text-sm text-white">{navLabel(key, user!.role)}</Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      ) : null}
+    </View>
+  );
+  const nav = (
+    <>
+      {dropdown('Customer', CUSTOMER_NAV, customerMenuOpen, customerActive, () => {
+        setPriceMenuOpen(false);
+        setHistoryMenuOpen(false);
+        setCustomerMenuOpen((open) => !open);
+      })}
+      {navButton('fuelTypes')}
+      {dropdown('Prices', PRICE_NAV, priceMenuOpen, priceActive, () => {
+        setCustomerMenuOpen(false);
+        setHistoryMenuOpen(false);
+        setPriceMenuOpen((open) => !open);
+      })}
+      {keys.filter((key) => key !== 'fuelTypes' && key !== 'accounts').map((key) => navButton(key))}
+      {dropdown('History', HISTORY_NAV, historyMenuOpen, historyActive, () => {
+        setCustomerMenuOpen(false);
+        setPriceMenuOpen(false);
+        setHistoryMenuOpen((open) => !open);
+      })}
+      {keys.includes('accounts') ? navButton('accounts') : null}
+    </>
+  );
   const account = (
     <View className="flex-row items-center justify-end gap-2">
       {compact ? null : (
@@ -201,61 +336,21 @@ export function AppScreen() {
   );
 
   let body = <Empty text="No records found." />;
-  if (tab === 'approvals') {
-    body = approvals.length ? (
-      <ResponsiveTable
-        compact={compact}
-        rows={approvals}
-        columns={[
-          { label: 'When', cell: (row) => row.when },
-          ...(user!.role === 'admin' ? [{ label: 'From', cell: (row: ApprovalRow) => row.requestedByName }] : []),
-          { label: 'What', cell: (row: ApprovalRow) => row.entityLabel },
-          { label: 'Change', cell: (row: ApprovalRow) => <Badge value={row.action} /> },
-          { label: 'Details', cell: (row: ApprovalRow) => row.details.join('\n') || '—', lines: 4 },
-          { label: 'Status', cell: (row: ApprovalRow) => <Badge value={row.status} /> },
-        ]}
-        actions={user!.role === 'admin' ? (row) => (
-          row.status === 'pending' ? (
-            <>
-              <SmallButton label="Approve" onPress={() => decide(row.id, 'approve')} />
-              <SmallButton label="Reject" danger onPress={() => decide(row.id, 'reject')} />
-            </>
-          ) : (
-            <SmallButton label="Clear" onPress={() => clearApproval(row.id)} />
-          )
-        ) : undefined}
-      />
-    ) : (
-      <Empty text={user!.role === 'admin'
-        ? (approvalFilter === 'pending' ? 'No requests waiting for approval.' : `No ${approvalFilter} requests.`)
-        : 'You have not submitted any changes yet.'}
-      />
-    );
-  } else if (tab === 'history') {
-    body = history.length ? (
-      <ResponsiveTable
-        compact={compact}
-        rows={history}
-        columns={[
-          { label: 'When', cell: (row) => row.when },
-          { label: 'What', cell: (row) => row.entityLabel },
-          { label: 'Change', cell: (row) => <Badge value={row.action} /> },
-          { label: 'Details', cell: (row) => row.details.join('\n') || '—', lines: 4 },
-        ]}
-      />
-    ) : <Empty text="No changes recorded yet." />;
-  } else if (filteredRows.length && page) {
+  if (filteredRows.length && (page || historyPage)) {
+    const columns: [string, string, string?][] = historyPage ? historyColumns : page!.columns;
     body = (
       <ResponsiveTable
         compact={compact}
         rows={filteredRows}
-        columns={page.columns.map(([key, label, kind]) => ({
+        columns={columns.map(([key, label, kind]) => ({
           label,
           cell: (row: RecordRow) => kind === 'badge' ? <Badge value={cellText(row, key)} /> : cellText(row, key),
         }))}
-        actions={canWrite ? (row) => (
+        groupBy={orderPage || historyWholesale ? (row) => orderId(row) : undefined}
+        sharedLabels={orderPage || historyWholesale ? ['Customer name', 'Grand total (៛)', 'Order date'] : undefined}
+        actions={!historyPage && canWrite && page ? (row) => (
           <>
-            <SmallButton label="Edit" onPress={() => { setFormError(''); setEditing(row); }} />
+            <SmallButton label="Edit" onPress={() => { setFormError(''); setEditing(orderRecord(rows, row)); }} />
             {!(page.accounts && row.id === user!.id) ? (
               <SmallButton label="Delete" danger onPress={() => remove(row)} />
             ) : null}
@@ -266,16 +361,20 @@ export function AppScreen() {
   }
 
   return (
-    <SafeAreaView className="flex-1 bg-paper" edges={['top', 'left', 'right']}>
-      <View className={`bg-navy ${compact ? 'px-4 pt-3 pb-2' : 'px-6 pt-3 pb-2'}`}>
+    <SafeAreaView className="relative flex-1 bg-paper" edges={['top', 'left', 'right']}>
+      <View className={`relative z-50 bg-navy ${compact ? 'px-4 pt-3 pb-2' : 'px-6 pt-3 pb-2'}`} style={{ overflow: 'visible' }}>
         <View className="flex-row items-center justify-between gap-2">
-          <Text className="min-w-0 flex-shrink text-xl font-bold text-white" numberOfLines={1}>Student System</Text>
+          <Text className="min-w-0 flex-shrink text-xl font-bold text-white" numberOfLines={1}>Depo Tela Gas Station</Text>
           {account}
         </View>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mt-2">
-          <View className="flex-row gap-1 pb-1">{nav}</View>
-        </ScrollView>
+        <View className="mt-2 flex-row flex-wrap gap-1 pb-1">{nav}</View>
       </View>
+      {menuOpen ? (
+        <Pressable
+          style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 40 }}
+          onPress={closeMenus}
+        />
+      ) : null}
 
       <ScrollView className="flex-1" contentContainerStyle={{ paddingBottom: 32, flexGrow: 1 }} nestedScrollEnabled>
         <View className={`mx-auto w-full min-w-0 max-w-[1100px] ${compact ? 'px-3 pt-4' : 'px-4 pt-6'}`}>
@@ -285,46 +384,53 @@ export function AppScreen() {
               {compact && showAdd ? (
                 <PrimaryButton compact label="+ Add new" onPress={() => { setFormError(''); setEditing(null); }} />
               ) : null}
-              {compact && showClear ? (
-                <PrimaryButton compact label="Clear" onPress={clearReviewed} />
-              ) : null}
             </View>
-            {showSearch || (!compact && (showAdd || showClear)) ? (
-              <View className="flex-row items-center gap-2">
+            {showSearch || (!compact && showAdd) ? (
+              <View className={`${compact ? 'gap-2' : 'flex-row items-center gap-2'}`}>
                 {showSearch ? (
                   <TextInput
-                    className={`${compact ? 'min-w-0 flex-1' : 'w-[220px]'} rounded-md border border-slate-300 bg-white px-2.5 py-2 text-sm`}
-                    placeholder="Search..."
+                    className={`${compact ? 'w-full' : 'w-[220px]'} rounded-md border border-slate-300 bg-white px-2.5 py-2 text-sm`}
+                    placeholder={historyPage ? 'Search name or date...' : 'Search...'}
                     value={query}
                     onChangeText={setQuery}
+                  />
+                ) : null}
+                {historyPage ? (
+                  <TextInput
+                    className={`${compact ? 'w-full' : 'w-[160px]'} rounded-md border border-slate-300 bg-white px-2.5 py-2 text-sm`}
+                    placeholder="Date DD/MM/YYYY"
+                    value={historyDate}
+                    onChangeText={setHistoryDate}
                   />
                 ) : null}
                 {!compact && showAdd ? (
                   <PrimaryButton compact label="+ Add new" onPress={() => { setFormError(''); setEditing(null); }} />
                 ) : null}
-                {!compact && showClear ? (
-                  <PrimaryButton compact label="Clear" onPress={clearReviewed} />
-                ) : null}
               </View>
             ) : null}
           </View>
 
-          {user!.role === 'operation' && tab !== 'accounts' && tab !== 'history' ? (
-            <Text className="mb-3 text-sm text-slate-500">Your changes wait for admin approval before they are saved to the system.</Text>
-          ) : null}
           <Notice text={error || message} error={Boolean(error)} />
 
-          {tab === 'approvals' && user!.role === 'admin' ? (
-            <View className="mb-3 flex-row flex-wrap gap-1.5">
-              {['pending', 'approved', 'rejected'].map((status) => (
-                <TouchableOpacity
-                  key={status}
-                  className={`rounded-full border px-3 py-1.5 ${approvalFilter === status ? 'border-navy bg-navy' : 'border-slate-300 bg-white'}`}
-                  onPress={() => setApprovalFilter(status)}
-                >
-                  <Text className={`text-[13px] capitalize ${approvalFilter === status ? 'text-white' : 'text-navy'}`}>{status}</Text>
-                </TouchableOpacity>
-              ))}
+          {orderPage && wholesaleToday ? (
+            <View className={`mb-3 ${compact ? 'gap-2' : 'flex-row flex-wrap gap-3'}`}>
+              <View className="min-w-[160px] flex-1 rounded-lg bg-white px-4 py-3 shadow-sm">
+                <Text className="text-xs font-semibold uppercase text-slate-500">Today</Text>
+                <Text className="mt-1 text-lg font-bold text-navy">{formatDate(wholesaleToday.date)}</Text>
+              </View>
+              <View className="min-w-[160px] flex-1 rounded-lg bg-white px-4 py-3 shadow-sm">
+                <Text className="text-xs font-semibold uppercase text-slate-500">Wholesale customers</Text>
+                <Text className="mt-1 text-lg font-bold text-navy">{wholesaleToday.customerCount}</Text>
+              </View>
+              <View className="min-w-[160px] flex-1 rounded-lg bg-white px-4 py-3 shadow-sm">
+                <Text className="text-xs font-semibold uppercase text-slate-500">Fuel cans</Text>
+                <Text className="mt-1 text-lg font-bold text-navy">{wholesaleToday.totalCans.toLocaleString('en-US')}</Text>
+                <Text className="mt-0.5 text-xs text-slate-500">30L = 1 fuel can</Text>
+              </View>
+              <View className="min-w-[160px] flex-1 rounded-lg bg-white px-4 py-3 shadow-sm">
+                <Text className="text-xs font-semibold uppercase text-slate-500">Total pay</Text>
+                <Text className="mt-1 text-lg font-bold text-navy">{wholesaleToday.totalPay.toLocaleString('en-US')} ៛</Text>
+              </View>
             </View>
           ) : null}
 
@@ -336,7 +442,7 @@ export function AppScreen() {
 
       {page && editing !== undefined ? (
         <FormModal
-          title={`${editing ? 'Edit' : 'Add'} ${page.title.replace(/s$/, '')}`}
+          title={`${editing ? 'Edit' : 'Add'} ${page.title === 'Fuel types' ? 'Fuel type' : page.title}`}
           fields={page.fields}
           record={editing}
           options={options}

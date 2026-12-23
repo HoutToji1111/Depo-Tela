@@ -1,13 +1,13 @@
-# Student System
+# Depo Tela Gas Station
 
-School records app: **Expo React Native + TypeScript + NativeWind (Tailwind)** on the client, **Express + TypeScript + PostgreSQL** on the server.
+Gas station records app: **Expo React Native + TypeScript + NativeWind (Tailwind)** on the client, **Express + TypeScript + PostgreSQL** on the server.
 
-Features: Students, Teachers, Classes, Attendance (CRUD), Operation changes waiting for admin approval, History, and Accounts.
+Features: Vehicle Customer, Wholesale, Wholesale order, Fuel types, Prices, Vehicle (CRUD), History, and Accounts. Wholesale order shows today only. History looks up past Vehicle sales and Wholesale orders by name or date.
 
 ## Folder structure
 
 ```
-student-system/
+Depo-Tela/
 ├── frontend/                 Expo app (iOS, Android, web)
 └── backend/                  Express API
 ```
@@ -15,7 +15,7 @@ student-system/
 ## Setup (Mac)
 
 1. Install Node.js (LTS) from https://nodejs.org. Check with `node -v`.
-2. In pgAdmin 4, run `backend/sql/schema.sql` against the `student_system` database.
+2. Create an empty Postgres database and point `DATABASE_URL` at it. Tables are created on first start.
 3. Copy env files:
    ```
    cp backend/.env.example backend/.env
@@ -52,11 +52,11 @@ Do not start the API twice. If you see `EADDRINUSE`, it is already running.
 
 ## Accounts
 
-- **Admin** can change records immediately, approve/reject Operation work, open History, and manage accounts.
-- **Operation** can submit Student / Teacher / Class / Attendance changes. Those wait for admin approval.
+- **Admin** can change records, open History, and manage accounts.
+- **Operation** can manage Vehicle Customer, Wholesale, Wholesale order, Fuel types, Prices, Vehicle, and History.
 
 First start creates an admin from `ADMIN_EMAIL` / `ADMIN_PASSWORD` in `backend/.env` (default `admin@school.edu` / `Admin123!`). Create account makes an Operation user.
 
 ## API
 
-The React Native app calls JSON routes such as `/api/students`, `/api/approvals`, `/api/history`, and `/api/users`. Sign-in uses `/api/auth/login` and a session token (`Authorization: Bearer …`) so it works on native, not only in a browser.
+The React Native app calls JSON routes such as `/api/vehicle-customers`, `/api/wholesale-customers`, `/api/wholesale-orders`, `/api/wholesale-today`, `/api/fuel-types`, `/api/vehicle-prices`, `/api/wholesale-prices`, `/api/customer-trucks`, `/api/history`, and `/api/users`. Sign-in uses `/api/auth/login` and a session token (`Authorization: Bearer …`) so it works on native, not only in a browser.

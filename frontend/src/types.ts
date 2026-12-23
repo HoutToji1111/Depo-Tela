@@ -11,15 +11,21 @@ export type User = {
 
 export type Option = { value: string; label: string };
 
-export type Options = {
-  genders: string[];
-  statuses: string[];
-  teachers: { id: number; label: string }[];
-  classes: { id: number; label: string }[];
-  students: { id: number; label: string }[];
+export type PriceOption = {
+  fuelType: string;
+  customerType: string;
+  pricePerLiter: number;
 };
 
-export type FieldType = 'text' | 'email' | 'date' | 'password' | 'select';
+export type Options = {
+  fuelTypes: string[];
+  customers: { id: number; label: string }[];
+  wholesaleCustomers: { id: number; label: string }[];
+  customerTypes: { id: string; label: string }[];
+  prices: PriceOption[];
+};
+
+export type FieldType = 'text' | 'email' | 'date' | 'password' | 'select' | 'number';
 
 export type Field = {
   key: string;
@@ -29,9 +35,18 @@ export type Field = {
   optionalOnEdit?: boolean;
   source?: string;
   today?: boolean;
+  readOnly?: boolean;
 };
 
-export type PageKey = 'students' | 'teachers' | 'classes' | 'attendance' | 'approvals' | 'history' | 'accounts';
+export type PageKey = 'vehicleCustomers' | 'wholesaleCustomers' | 'wholesaleOrders' | 'fuelTypes' | 'vehiclePrices' | 'wholesalePrices' | 'customerTrucks' | 'historyVehicle' | 'historyWholesale' | 'accounts';
+
+export type WholesaleToday = {
+  date: string;
+  customerCount: number;
+  totalLiters: number;
+  totalCans: number;
+  totalPay: number;
+};
 
 export type PageConfig = {
   title: string;
@@ -43,25 +58,3 @@ export type PageConfig = {
 };
 
 export type RecordRow = Record<string, unknown> & { id: number };
-
-export type ApprovalRow = {
-  id: number;
-  entity: string;
-  entityLabel: string;
-  entityId: number | null;
-  action: string;
-  details: string[];
-  status: 'pending' | 'approved' | 'rejected';
-  requestedByName: string;
-  when: string;
-};
-
-export type HistoryRow = {
-  id: number;
-  entity: string;
-  entityLabel: string;
-  entityId: number | null;
-  action: string;
-  details: string[];
-  when: string;
-};

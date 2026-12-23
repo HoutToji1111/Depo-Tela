@@ -19,7 +19,7 @@ export type UserRow = {
   created_at: Date | string;
 };
 
-export type FieldType = 'string' | 'email' | 'int' | 'date' | 'enum';
+export type FieldType = 'string' | 'email' | 'int' | 'number' | 'date' | 'enum';
 
 export type DtoField = {
   key: string;
@@ -40,6 +40,7 @@ export type EntityDto = {
   order: string;
   fields: DtoField[];
   extra?: ExtraField[];
+  filter?: string;
 };
 
 export type DbError = Error & { code?: string; status?: number };

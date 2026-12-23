@@ -8,19 +8,18 @@ import connectPgSimple from 'connect-pg-simple';
 import { createProxyMiddleware } from 'http-proxy-middleware';
 import pool from './db';
 import crudRouter from './crud';
-import { teacherDto, classDto, studentDto, attendanceDto, GENDERS, STATUSES } from './dto';
+import { vehicleCustomerDto, wholesaleCustomerDto, vehiclePriceDto, wholesalePriceDto, customerTruckDto, wholesaleOrderDto, fuelTypeDto } from './dto';
 import {
   authRouter,
   googleRouter,
   usersRouter,
   requireAuth,
-  requireAdmin,
   requirePage,
   requireAdminPage,
   ensureReady,
 } from './auth';
-import { renderHistoryPage, listHistory } from './history';
-import { ensurePendingTable, renderApprovalsPage, listApprovals, approvePending, rejectPending, clearPending, clearReviewed } from './approvals';
+import { renderHistoryPage, listSalesHistory } from './history';
+import { ensureStationTables } from './schema';
 
 dotenv.config({ path: path.join(__dirname, '..', '.env') });
 
@@ -68,24 +67,63 @@ app.use('/auth', googleRouter);
 app.use('/api', requireAuth);
 
 app.use('/api/users', usersRouter);
-app.use('/api/teachers', crudRouter(teacherDto));
-app.use('/api/classes', crudRouter(classDto));
-app.use('/api/students', crudRouter(studentDto));
-app.use('/api/attendance', crudRouter(attendanceDto));
+app.use('/api/vehicle-customers', crudRouter(vehicleCustomerDto));
+app.use('/api/wholesale-customers', crudRouter(wholesaleCustomerDto));
+app.use('/api/fuel-types', crudRouter(fuelTypeDto));
+app.use('/api/vehicle-prices', crudRouter(vehiclePriceDto));
+app.use('/api/wholesale-prices', crudRouter(wholesalePriceDto));
+app.use('/api/customer-trucks', crudRouter(customerTruckDto));
+app.use('/api/wholesale-orders', crudRouter(wholesaleOrderDto));
+
+app.get('/api/wholesale-today', async (_req, res) => {
+  try {
+    const today = await pool.query<{ today: string }>(`SELECT TO_CHAR(CURRENT_DATE, 'DD/MM/YYYY') AS today`);
+    const { rows } = await pool.query<{
+      customer_id: number;
+      fuel_cans: number | null;
+      fuel_cans_2: number | null;
+      liters: number | null;
+      liters_2: number | null;
+      total_pay: number | null;
+    }>(`
+      SELECT customer_id, fuel_cans, fuel_cans_2, liters, liters_2, total_pay
+      FROM wholesale_orders
+      WHERE order_date = CURRENT_DATE
+    `);
+    const customerIds = new Set(rows.map((row) => row.customer_id));
+    const totalCans = rows.reduce((sum, row) => sum + Number(row.fuel_cans || 0) + Number(row.fuel_cans_2 || 0), 0);
+    const totalLiters = rows.reduce((sum, row) => sum + Number(row.liters || 0) + Number(row.liters_2 || 0), 0);
+    const totalPay = rows.reduce((sum, row) => sum + Number(row.total_pay || 0), 0);
+    res.json({
+      date: today.rows[0].today,
+      customerCount: customerIds.size,
+      totalLiters: Math.round(totalLiters * 100) / 100,
+      totalCans: Math.round(totalCans * 100) / 100,
+      totalPay: Math.round(totalPay * 100) / 100,
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ errors: ['Server error'] });
+  }
+});
 
 app.get('/api/options', async (_req, res) => {
   try {
-    const [teachers, classes, students] = await Promise.all([
-      pool.query('SELECT id, full_name AS label FROM teachers ORDER BY full_name'),
-      pool.query('SELECT id, name AS label FROM classes ORDER BY name'),
-      pool.query('SELECT id, full_name AS label FROM students ORDER BY full_name'),
+    const [customers, wholesaleCustomers, fuelTypes, prices] = await Promise.all([
+      pool.query(`SELECT id, full_name AS label FROM customers WHERE customer_type = 'vehicle' ORDER BY full_name`),
+      pool.query(`SELECT id, full_name AS label FROM customers WHERE customer_type = 'wholesale' ORDER BY full_name`),
+      pool.query('SELECT name FROM fuel_types ORDER BY name'),
+      pool.query('SELECT fuel_type AS "fuelType", customer_type AS "customerType", price_per_liter AS "pricePerLiter" FROM prices'),
     ]);
     res.json({
-      genders: GENDERS,
-      statuses: STATUSES,
-      teachers: teachers.rows,
-      classes: classes.rows,
-      students: students.rows,
+      fuelTypes: fuelTypes.rows.map((row: { name: string }) => row.name),
+      customers: customers.rows,
+      wholesaleCustomers: wholesaleCustomers.rows,
+      customerTypes: [
+        { id: 'vehicle', label: 'Vehicle Customer' },
+        { id: 'wholesale', label: 'Wholesale' },
+      ],
+      prices: prices.rows,
     });
   } catch (err) {
     console.error(err);
@@ -100,19 +138,9 @@ app.post('/logout', (req, res) => {
   });
 });
 
-app.get('/api/history', requireAdmin, listHistory);
-app.get('/api/approvals', listApprovals);
-app.post('/api/approvals/clear', requireAdmin, clearReviewed);
-app.post('/api/approvals/:id/approve', requireAdmin, approvePending);
-app.post('/api/approvals/:id/reject', requireAdmin, rejectPending);
-app.post('/api/approvals/:id/clear', requireAdmin, clearPending);
+app.get('/api/history', listSalesHistory);
 
 app.get('/history', requirePage, requireAdminPage, renderHistoryPage);
-app.get('/approvals', requirePage, renderApprovalsPage);
-app.post('/approvals/clear', requirePage, requireAdminPage, clearReviewed);
-app.post('/approvals/:id/approve', requirePage, requireAdminPage, approvePending);
-app.post('/approvals/:id/reject', requirePage, requireAdminPage, rejectPending);
-app.post('/approvals/:id/clear', requirePage, requireAdminPage, clearPending);
 
 const appProxy = process.env.APP_PROXY || 'http://127.0.0.1:8081';
 app.use(createProxyMiddleware({
@@ -125,13 +153,13 @@ app.use(createProxyMiddleware({
       const response = res as { headersSent?: boolean; writeHead: (code: number, headers: Record<string, string>) => void; end: (body: string) => void };
       if (response.headersSent) return;
       response.writeHead(503, { 'Content-Type': 'text/html; charset=utf-8' });
-      response.end('<p>Student System API is up. The app is still starting — wait a few seconds and refresh.</p>');
+      response.end('<p>Depo Tela Gas Station API is up. The app is still starting — wait a few seconds and refresh.</p>');
     },
   },
 }));
 
-ensureReady()
-  .then(() => ensurePendingTable())
+ensureStationTables()
+  .then(() => ensureReady())
   .then(() => {
     const PORT = Number(process.env.PORT || 3005);
     app.listen(PORT, () => {

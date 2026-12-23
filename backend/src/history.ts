@@ -1,35 +1,59 @@
 import type { Request, Response } from 'express';
 import type { Pool, PoolClient } from 'pg';
 import pool from './db';
+import { customerTruckDto, wholesaleOrderDto } from './dto';
+import { toResponse } from './dto/validate';
 import type { SessionUser } from './types';
 
 const ENTITIES = [
-  { value: 'student', label: 'Students' },
-  { value: 'teacher', label: 'Teachers' },
-  { value: 'class', label: 'Classes' },
-  { value: 'attendance', label: 'Attendance' },
+  { value: 'vehicle_customer', label: 'Vehicle Customer' },
+  { value: 'wholesale_customer', label: 'Wholesale' },
+  { value: 'fuel_type', label: 'Fuel types' },
+  { value: 'vehicle_price', label: 'Vehicle Customer Prices' },
+  { value: 'wholesale_price', label: 'Wholesale Prices' },
+  { value: 'customer_truck', label: 'Vehicle' },
+  { value: 'wholesale_order', label: 'Wholesale order' },
 ];
 
 export const ENTITY_LABEL: Record<string, string> = {
-  student: 'Student',
-  teacher: 'Teacher',
-  class: 'Class',
-  attendance: 'Attendance',
+  customer: 'Customer',
+  vehicle_customer: 'Vehicle Customer',
+  wholesale_customer: 'Wholesale',
+  fuel_type: 'Fuel type',
+  price: 'Price',
+  vehicle_price: 'Vehicle Customer Price',
+  wholesale_price: 'Wholesale Price',
+  customer_truck: 'Vehicle',
+  wholesale_order: 'Wholesale order',
+  delivery: 'Delivery',
 };
 
 const FIELD_LABEL: Record<string, string> = {
   full_name: 'Name',
+  name: 'Fuel type',
   email: 'Email',
   phone: 'Phone',
-  name: 'Class',
-  room: 'Room',
-  teacher_id: 'Teacher',
-  gender: 'Gender',
-  dob: 'Date of birth',
-  class_id: 'Class',
-  student_id: 'Student',
-  date: 'Date',
-  status: 'Status',
+  address: 'Address',
+  customer_type: 'Customer type',
+  fuel_type: 'Fuel type',
+  price_per_liter: 'Price per liter (៛)',
+  effective_date: 'Effective date',
+  plate_number: 'Plate number',
+  customer_id: 'Customer',
+  customer_truck_id: 'Vehicle',
+  model: 'Model',
+  driver_name: 'Driver name',
+  liters: 'How many liters',
+  total_pay: 'Total pay (៛)',
+  sale_date: 'Sale date',
+  fuel_cans: 'Fuel cans 1',
+  total_pay_1: 'Total 1 (៛)',
+  fuel_type_2: 'Fuel type 2',
+  fuel_cans_2: 'Fuel cans 2',
+  liters_2: 'Liters 2',
+  price_per_liter_2: 'Price 2 per 30L (៛)',
+  total_pay_2: 'Total 2 (៛)',
+  order_date: 'Order date',
 };
 
 export function esc(value: unknown) {
@@ -46,7 +70,7 @@ function display(value: unknown) {
   return String(value);
 }
 
-const SKIP_FIELDS = new Set(['id', 'teacher_name', 'class_name', 'student_name']);
+const SKIP_FIELDS = new Set(['id', 'customer_name', 'plate_number']);
 
 function fieldEntries(obj: unknown, { skipEmpty = false } = {}) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return [];
@@ -57,7 +81,20 @@ function fieldEntries(obj: unknown, { skipEmpty = false } = {}) {
   });
 }
 
-export function formatDetails(action: string, details: unknown) {
+function fieldLabel(key: string, entity?: string) {
+  if (entity === 'wholesale_order') {
+    if (key === 'fuel_type') return 'Fuel type 1';
+    if (key === 'price_per_liter') return 'Price 1 per 30L (៛)';
+    if (key === 'total_pay') return 'Grand total (៛)';
+  }
+  if (key === 'price_per_liter') {
+    if (entity === 'wholesale_price') return 'Price per 30L (៛)';
+    if (entity === 'customer_truck') return 'Price (៛)';
+  }
+  return FIELD_LABEL[key] || key;
+}
+
+export function formatDetails(action: string, details: unknown, entity?: string) {
   if (
     action === 'UPDATE' &&
     details &&
@@ -73,21 +110,21 @@ export function formatDetails(action: string, details: unknown) {
       const before = typed.before[key];
       const after = typed.after[key];
       if (String(before ?? '') === String(after ?? '')) continue;
-      lines.push(`${FIELD_LABEL[key] || key}: ${display(before)} → ${display(after)}`);
+      lines.push(`${fieldLabel(key, entity)}: ${display(before)} → ${display(after)}`);
     }
     return lines.length ? lines : ['Saved with no field changes'];
   }
   return fieldEntries(details, { skipEmpty: true }).map(
-    ([key, value]) => `${FIELD_LABEL[key] || key}: ${display(value)}`
+    ([key, value]) => `${fieldLabel(key, entity)}: ${display(value)}`
   );
 }
 
-export function formatPayload(action: string, payload: unknown) {
+export function formatPayload(action: string, payload: unknown, entity?: string) {
   if (!payload || typeof payload !== 'object') return [];
   const data = payload as { after?: unknown; before?: unknown };
-  if (action === 'CREATE') return formatDetails('CREATE', data.after || payload);
-  if (action === 'DELETE') return formatDetails('DELETE', data.before || payload);
-  return formatDetails('UPDATE', payload);
+  if (action === 'CREATE') return formatDetails('CREATE', data.after || payload, entity);
+  if (action === 'DELETE') return formatDetails('DELETE', data.before || payload, entity);
+  return formatDetails('UPDATE', payload, entity);
 }
 
 export function roleLabel(role: string) {
@@ -102,17 +139,16 @@ export function formatWhen(value: Date | string) {
 
 export function navHtml(user: SessionUser, active: string) {
   const items: [string, string, string][] = [
-    ['/?view=students', 'Students', 'students'],
-    ['/?view=teachers', 'Teachers', 'teachers'],
-    ['/?view=classes', 'Classes', 'classes'],
-    ['/?view=attendance', 'Attendance', 'attendance'],
+    ['/?view=vehicle-customers', 'Vehicle Customer', 'vehicle-customers'],
+    ['/?view=wholesale-customers', 'Wholesale', 'wholesale-customers'],
+    ['/?view=fuel-types', 'Fuel types', 'fuel-types'],
+    ['/?view=vehicle-prices', 'Vehicle Customer Prices', 'vehicle-prices'],
+    ['/?view=wholesale-prices', 'Wholesale Prices', 'wholesale-prices'],
+    ['/?view=customer-trucks', 'Vehicle', 'customer-trucks'],
   ];
   if (user.role === 'admin') {
-    items.push(['/approvals', 'Approvals', 'approvals']);
     items.push(['/history', 'History', 'history']);
     items.push(['/?view=accounts', 'Accounts', 'accounts']);
-  } else {
-    items.push(['/approvals', 'Pending', 'approvals']);
   }
   return items.map(([href, label, key]) => (
     key === active
@@ -132,12 +168,12 @@ export function pageShell({ user, active, title, body }: {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${esc(title)} · Student System</title>
+  <title>${esc(title)} · Depo Tela Gas Station</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body class="page-open">
   <header>
-    <h1><a href="/">Student System</a></h1>
+    <h1><a href="/">Depo Tela Gas Station</a></h1>
     <nav>${navHtml(user, active)}</nav>
     <div class="account">
       <span class="who">${esc(user.fullName)}</span>
@@ -209,7 +245,7 @@ function historyJsonRow(row: HistoryRow) {
     entityLabel: ENTITY_LABEL[row.entity] || row.entity,
     entityId: row.entity_id,
     action: row.action,
-    details: formatDetails(row.action, row.details),
+    details: formatDetails(row.action, row.details, row.entity),
     createdAt: row.created_at,
     when: formatWhen(row.created_at),
   };
@@ -220,6 +256,30 @@ export async function listHistory(req: Request, res: Response) {
   try {
     const { rows } = await pool.query<HistoryRow>(sql, params);
     res.json(rows.map(historyJsonRow));
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ errors: ['Server error'] });
+  }
+}
+
+export async function listSalesHistory(req: Request, res: Response) {
+  const type = String(req.query.type || '');
+  try {
+    if (type === 'vehicle') {
+      const { rows } = await pool.query(
+        `${customerTruckDto.select} ORDER BY t.sale_date DESC, t.id DESC`
+      );
+      res.json(rows.map((row) => toResponse(customerTruckDto, row)));
+      return;
+    }
+    if (type === 'wholesale') {
+      const { rows } = await pool.query(
+        `${wholesaleOrderDto.select} ORDER BY t.order_date DESC, t.id DESC`
+      );
+      res.json(rows.map((row) => toResponse(wholesaleOrderDto, row)));
+      return;
+    }
+    res.status(400).json({ errors: ['Choose vehicle or wholesale'] });
   } catch (err) {
     console.error(err);
     res.status(500).json({ errors: ['Server error'] });
@@ -261,7 +321,7 @@ export async function renderHistoryPage(req: Request, res: Response) {
       </thead>
       <tbody>
         ${rows.map((row) => {
-          const lines = formatDetails(row.action, row.details);
+          const lines = formatDetails(row.action, row.details, row.entity);
           return `<tr>
             <td data-label="When">${esc(formatWhen(row.created_at))}</td>
             <td data-label="What">${esc(ENTITY_LABEL[row.entity] || row.entity)}</td>

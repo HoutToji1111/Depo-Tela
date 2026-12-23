@@ -127,36 +127,70 @@ export type TableColumn<T> = {
   lines?: number;
 };
 
+function groupedRows<T>(rows: T[], groupBy?: (row: T) => string | number) {
+  if (!groupBy) return rows.map((row) => [row]);
+  const groups: T[][] = [];
+  for (const row of rows) {
+    const key = groupBy(row);
+    const last = groups[groups.length - 1];
+    if (last && groupBy(last[0]) === key) last.push(row);
+    else groups.push([row]);
+  }
+  return groups;
+}
+
 export function ResponsiveTable<T extends { id: number }>({
   compact,
   rows,
   columns,
   actions,
+  groupBy,
+  sharedLabels,
 }: {
   compact: boolean;
   rows: T[];
   columns: TableColumn<T>[];
   actions?: (row: T) => ReactNode;
+  groupBy?: (row: T) => string | number;
+  sharedLabels?: string[];
 }) {
+  const groups = groupedRows(rows, groupBy);
+  const shared = new Set(sharedLabels || []);
+
   if (compact) {
     return (
       <View>
-        {rows.map((row, index) => (
-          <View
-            key={row.id}
-            className={`px-3 py-3 ${index < rows.length - 1 ? 'border-b border-slate-200' : ''}`}
-          >
-            {columns.map((column) => (
-              <View key={column.label} className="mb-1.5 flex-row items-start gap-3">
-                <Text className="w-[108px] pt-0.5 text-[13px] font-semibold text-slate-500">{column.label}</Text>
-                <View className="min-w-0 flex-1">
-                  <CellText lines={column.lines ?? 3}>{column.cell(row)}</CellText>
+        {groups.map((group, groupIndex) => {
+          const lead = group[0];
+          return (
+            <View
+              key={lead.id}
+              className={`px-3 py-3 ${groupIndex < groups.length - 1 ? 'border-b border-slate-200' : ''}`}
+            >
+              {columns.filter((column) => shared.has(column.label)).map((column) => (
+                <View key={column.label} className="mb-1.5 flex-row items-start gap-3">
+                  <Text className="w-[120px] pt-0.5 text-[13px] font-semibold text-slate-500">{column.label}</Text>
+                  <View className="min-w-0 flex-1">
+                    <CellText lines={column.lines ?? 3}>{column.cell(lead)}</CellText>
+                  </View>
                 </View>
-              </View>
-            ))}
-            {actions ? <View className="mt-2 flex-row flex-wrap gap-1.5">{actions(row)}</View> : null}
-          </View>
-        ))}
+              ))}
+              {group.map((row, rowIndex) => (
+                <View key={row.id} className={rowIndex > 0 ? 'mt-2 border-t border-slate-100 pt-2' : ''}>
+                  {columns.filter((column) => !shared.has(column.label)).map((column) => (
+                    <View key={column.label} className="mb-1.5 flex-row items-start gap-3">
+                      <Text className="w-[120px] pt-0.5 text-[13px] font-semibold text-slate-500">{column.label}</Text>
+                      <View className="min-w-0 flex-1">
+                        <CellText lines={column.lines ?? 3}>{column.cell(row)}</CellText>
+                      </View>
+                    </View>
+                  ))}
+                </View>
+              ))}
+              {actions ? <View className="mt-2 flex-row flex-wrap gap-1.5">{actions(lead)}</View> : null}
+            </View>
+          );
+        })}
       </View>
     );
   }
@@ -165,20 +199,29 @@ export function ResponsiveTable<T extends { id: number }>({
   const table = (
     <View className="w-full" style={{ minWidth: labels.length * 150 }}>
       <TableHeader labels={labels} narrowLast={Boolean(actions)} />
-      {rows.map((row) => (
-        <View key={row.id} className="flex-row items-start border-b border-slate-200 px-3 py-2.5">
-          {columns.map((column) => (
-            <TableCell key={column.label} lines={column.lines ?? 1}>
-              {column.cell(row)}
-            </TableCell>
-          ))}
-          {actions ? (
-            <TableCell flex={false}>
-              <View className="flex-row flex-wrap gap-1.5">{actions(row)}</View>
-            </TableCell>
-          ) : null}
-        </View>
-      ))}
+      {groups.map((group) =>
+        group.map((row, rowIndex) => {
+          const lead = rowIndex === 0;
+          const last = rowIndex === group.length - 1;
+          return (
+            <View
+              key={row.id}
+              className={`flex-row items-start px-3 py-2.5 ${last ? 'border-b border-slate-200' : ''}`}
+            >
+              {columns.map((column) => (
+                <TableCell key={column.label} lines={column.lines ?? 1}>
+                  {!lead && shared.has(column.label) ? '' : column.cell(row)}
+                </TableCell>
+              ))}
+              {actions ? (
+                <TableCell flex={false}>
+                  {lead ? <View className="flex-row flex-wrap gap-1.5">{actions(row)}</View> : null}
+                </TableCell>
+              ) : null}
+            </View>
+          );
+        })
+      )}
     </View>
   );
 

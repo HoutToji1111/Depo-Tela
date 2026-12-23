@@ -3,7 +3,7 @@
   "remote.autoForwardPortsSource": "hybrid",
   "remote.portsAttributes": {
     "3005": {
-      "label": "Student System",
+      "label": "Depo Tela Gas Station",
       "onAutoForward": "notify",
       "protocol": "http"
     }

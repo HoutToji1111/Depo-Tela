@@ -1,66 +1,116 @@
 import type { EntityDto } from '../types';
 
-export const GENDERS = ['Male', 'Female', 'Other'] as const;
-export const STATUSES = ['Present', 'Absent', 'Late', 'Excused'] as const;
-
-export const teacherDto: EntityDto = {
-  entity: 'teacher',
-  table: 'teachers',
-  select: 'SELECT t.* FROM teachers t',
-  order: 't.id DESC',
+export const fuelTypeDto: EntityDto = {
+  entity: 'fuel_type',
+  table: 'fuel_types',
+  select: 'SELECT t.* FROM fuel_types t',
+  order: 't.name ASC',
   fields: [
-    { key: 'fullName', column: 'full_name', type: 'string', required: true, max: 100, label: 'Full name' },
-    { key: 'email', column: 'email', type: 'email', label: 'Email' },
-    { key: 'phone', column: 'phone', type: 'string', max: 30, label: 'Phone' },
+    { key: 'name', column: 'name', type: 'string', required: true, max: 40, label: 'Fuel type' },
   ],
 };
 
-export const classDto: EntityDto = {
-  entity: 'class',
-  table: 'classes',
-  select: `SELECT t.*, te.full_name AS teacher_name
-           FROM classes t LEFT JOIN teachers te ON te.id = t.teacher_id`,
+const customerFields: EntityDto['fields'] = [
+  { key: 'fullName', column: 'full_name', type: 'string', required: true, max: 100, label: 'Full name' },
+  { key: 'phone', column: 'phone', type: 'string', max: 30, label: 'Phone' },
+  { key: 'address', column: 'address', type: 'string', max: 200, label: 'Address' },
+  { key: 'customerType', column: 'customer_type', type: 'enum', required: true, values: ['vehicle', 'wholesale'], label: 'Customer type' },
+];
+
+export const vehicleCustomerDto: EntityDto = {
+  entity: 'vehicle_customer',
+  table: 'customers',
+  select: 'SELECT t.* FROM customers t',
+  filter: `t.customer_type = 'vehicle'`,
   order: 't.id DESC',
-  fields: [
-    { key: 'name', column: 'name', type: 'string', required: true, max: 100, label: 'Class name' },
-    { key: 'room', column: 'room', type: 'string', max: 30, label: 'Room' },
-    { key: 'teacherId', column: 'teacher_id', type: 'int', label: 'Teacher' },
-  ],
-  extra: [{ key: 'teacherName', column: 'teacher_name' }],
+  fields: customerFields,
 };
 
-export const studentDto: EntityDto = {
-  entity: 'student',
-  table: 'students',
-  select: `SELECT t.*, c.name AS class_name
-           FROM students t LEFT JOIN classes c ON c.id = t.class_id`,
+export const wholesaleCustomerDto: EntityDto = {
+  entity: 'wholesale_customer',
+  table: 'customers',
+  select: 'SELECT t.* FROM customers t',
+  filter: `t.customer_type = 'wholesale'`,
   order: 't.id DESC',
-  fields: [
-    { key: 'fullName', column: 'full_name', type: 'string', required: true, max: 100, label: 'Full name' },
-    { key: 'gender', column: 'gender', type: 'enum', values: GENDERS, required: true, label: 'Gender' },
-    { key: 'email', column: 'email', type: 'email', label: 'Email' },
-    { key: 'dob', column: 'dob', type: 'date', label: 'Date of birth' },
-    { key: 'classId', column: 'class_id', type: 'int', label: 'Class' },
-  ],
-  extra: [{ key: 'className', column: 'class_name' }],
+  fields: customerFields,
 };
 
-export const attendanceDto: EntityDto = {
-  entity: 'attendance',
-  table: 'attendance',
-  select: `SELECT t.*, s.full_name AS student_name, c.name AS class_name
-           FROM attendance t
-           JOIN students s ON s.id = t.student_id
-           JOIN classes  c ON c.id = t.class_id`,
-  order: 't.date DESC, t.id DESC',
+const priceFields: EntityDto['fields'] = [
+  { key: 'fuelType', column: 'fuel_type', type: 'string', required: true, max: 40, label: 'Fuel type' },
+  { key: 'customerType', column: 'customer_type', type: 'enum', required: true, values: ['vehicle', 'wholesale'], label: 'Customer type' },
+  { key: 'pricePerLiter', column: 'price_per_liter', type: 'number', required: true, label: 'Price per liter (៛)' },
+  { key: 'effectiveDate', column: 'effective_date', type: 'date', required: true, label: 'Effective date' },
+];
+
+export const vehiclePriceDto: EntityDto = {
+  entity: 'vehicle_price',
+  table: 'prices',
+  select: 'SELECT t.* FROM prices t',
+  filter: `t.customer_type = 'vehicle'`,
+  order: 't.id DESC',
+  fields: priceFields,
+};
+
+export const wholesalePriceDto: EntityDto = {
+  entity: 'wholesale_price',
+  table: 'prices',
+  select: 'SELECT t.* FROM prices t',
+  filter: `t.customer_type = 'wholesale'`,
+  order: 't.id DESC',
   fields: [
-    { key: 'studentId', column: 'student_id', type: 'int', required: true, label: 'Student' },
-    { key: 'classId', column: 'class_id', type: 'int', required: true, label: 'Class' },
-    { key: 'date', column: 'date', type: 'date', required: true, label: 'Date' },
-    { key: 'status', column: 'status', type: 'enum', values: STATUSES, required: true, label: 'Status' },
+    { key: 'fuelType', column: 'fuel_type', type: 'string', required: true, max: 40, label: 'Fuel type' },
+    { key: 'customerType', column: 'customer_type', type: 'enum', required: true, values: ['vehicle', 'wholesale'], label: 'Customer type' },
+    { key: 'pricePerLiter', column: 'price_per_liter', type: 'number', required: true, label: 'Price per 30L (៛)' },
+    { key: 'effectiveDate', column: 'effective_date', type: 'date', required: true, label: 'Effective date' },
+  ],
+};
+
+export const wholesaleOrderDto: EntityDto = {
+  entity: 'wholesale_order',
+  table: 'wholesale_orders',
+  select: `SELECT t.*, c.full_name AS customer_name
+           FROM wholesale_orders t
+           JOIN customers c ON c.id = t.customer_id`,
+  order: 't.id DESC',
+  fields: [
+    { key: 'customerId', column: 'customer_id', type: 'int', required: true, label: 'Customer name' },
+    { key: 'fuelType', column: 'fuel_type', type: 'string', required: true, max: 40, label: 'Fuel type 1' },
+    { key: 'fuelCans', column: 'fuel_cans', type: 'number', required: true, label: 'Fuel cans 1' },
+    { key: 'liters', column: 'liters', type: 'number', required: true, label: 'Liters 1' },
+    { key: 'pricePerLiter', column: 'price_per_liter', type: 'number', required: true, label: 'Price 1 per 30L (៛)' },
+    { key: 'totalPay1', column: 'total_pay_1', type: 'number', required: true, label: 'Total 1 (៛)' },
+    { key: 'fuelType2', column: 'fuel_type_2', type: 'string', max: 40, label: 'Fuel type 2' },
+    { key: 'fuelCans2', column: 'fuel_cans_2', type: 'number', label: 'Fuel cans 2' },
+    { key: 'liters2', column: 'liters_2', type: 'number', label: 'Liters 2' },
+    { key: 'pricePerLiter2', column: 'price_per_liter_2', type: 'number', label: 'Price 2 per 30L (៛)' },
+    { key: 'totalPay2', column: 'total_pay_2', type: 'number', label: 'Total 2 (៛)' },
+    { key: 'totalPay', column: 'total_pay', type: 'number', required: true, label: 'Grand total (៛)' },
+    { key: 'orderDate', column: 'order_date', type: 'date', required: true, label: 'Order date' },
   ],
   extra: [
-    { key: 'studentName', column: 'student_name' },
-    { key: 'className', column: 'class_name' },
+    { key: 'customerName', column: 'customer_name' },
+  ],
+};
+
+export const customerTruckDto: EntityDto = {
+  entity: 'customer_truck',
+  table: 'customer_trucks',
+  select: `SELECT t.*, c.full_name AS customer_name, c.customer_type AS customer_type
+           FROM customer_trucks t
+           JOIN customers c ON c.id = t.customer_id`,
+  order: 't.id DESC',
+  fields: [
+    { key: 'plateNumber', column: 'plate_number', type: 'string', required: true, max: 30, label: 'Plate number' },
+    { key: 'customerId', column: 'customer_id', type: 'int', required: true, label: 'Customer name' },
+    { key: 'driverName', column: 'driver_name', type: 'string', required: true, max: 100, label: 'Driver name' },
+    { key: 'fuelType', column: 'fuel_type', type: 'string', required: true, max: 40, label: 'Fuel type' },
+    { key: 'liters', column: 'liters', type: 'number', required: true, label: 'How many liters' },
+    { key: 'pricePerLiter', column: 'price_per_liter', type: 'number', required: true, label: 'Price per liter (៛)' },
+    { key: 'totalPay', column: 'total_pay', type: 'number', required: true, label: 'Total pay (៛)' },
+    { key: 'saleDate', column: 'sale_date', type: 'date', required: true, label: 'Sale date' },
+  ],
+  extra: [
+    { key: 'customerName', column: 'customer_name' },
+    { key: 'customerType', column: 'customer_type' },
   ],
 };

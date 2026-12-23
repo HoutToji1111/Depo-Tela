@@ -36,8 +36,8 @@ export function AuthScreen() {
       <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: 'center' }} keyboardShouldPersistTaps="handled">
       <View className="flex-1 items-center justify-center px-4 py-8">
         <View className="w-full max-w-[420px] rounded-xl bg-white px-5 py-6 shadow-sm sm:px-6 sm:py-7">
-          <Text className="text-2xl font-bold text-navy">Student System</Text>
-          <Text className="mb-4 mt-1 text-slate-500">Sign in with your school account.</Text>
+          <Text className="text-2xl font-bold text-navy">Depo Tela Gas Station</Text>
+          <Text className="mb-4 mt-1 text-slate-500">Sign in with your account.</Text>
 
           <View className="mb-4 flex-row rounded-lg bg-slate-100 p-1">
             <TouchableOpacity
